@@ -79,4 +79,6 @@ export interface FixedItem {
   category: string;
   match_keyword: string | null;
   active: number;
+  auto?: number;
+  last_seen?: string | null;
 }

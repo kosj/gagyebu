@@ -1,10 +1,13 @@
-// 데이터베이스 표 만들기 (migrations/0001_init.sql과 같은 내용)
-// Cloudflare 대시보드의 Git 연동(Workers Builds)처럼 마이그레이션 단계 없이 배포돼도
-// 첫 요청 때 표가 없으면 스스로 만듭니다. 두 파일이 어긋나면 테스트가 실패해요.
+// 데이터베이스 표 (migrations/*.sql과 같은 내용)
+// Cloudflare 대시보드의 Git 연동처럼 마이그레이션 단계 없이 배포돼도
+// 요청이 처음 들어올 때 빠진 마이그레이션을 스스로 적용합니다. 파일과 어긋나면 테스트가 실패해요.
 
 import type { D1Database } from './types.ts';
 
-export const SCHEMA_SQL = `
+export const MIGRATIONS: Array<{ name: string; sql: string }> = [
+  {
+    name: '0001_init.sql',
+    sql: `
 CREATE TABLE IF NOT EXISTS cards (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -89,23 +92,49 @@ CREATE TABLE IF NOT EXISTS login_attempts (
   ok INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_login_ip ON login_attempts (ip, at);
-`;
+`,
+  },
+  {
+    name: '0002_auto_fixed.sql',
+    sql: `
+ALTER TABLE fixed_items ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE fixed_items ADD COLUMN last_seen TEXT;
+CREATE TABLE IF NOT EXISTS fixed_dismissed (
+  keyword TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`,
+  },
+];
+
+const MIGRATIONS_TABLE =
+  'CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)';
 
 // 한 번 확인한 DB는 다시 확인하지 않습니다 (Worker 인스턴스마다 한 번).
 const ready = new WeakSet<object>();
 
+async function appliedNames(db: D1Database): Promise<Set<string>> {
+  await db.prepare(MIGRATIONS_TABLE).run();
+  const { results } = await db.prepare('SELECT name FROM d1_migrations').all<{ name: string }>();
+  return new Set(results.map((r) => r.name));
+}
+
 export async function ensureSchema(db: D1Database): Promise<void> {
   if (ready.has(db)) return;
-  const row = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'login_attempts'").first();
-  if (!row) {
-    const statements = SCHEMA_SQL.split(';').map((s) => s.trim()).filter(Boolean);
-    await db.batch([
-      ...statements.map((s) => db.prepare(s)),
-      db.prepare(
-        'CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)',
-      ),
-      db.prepare("INSERT OR IGNORE INTO d1_migrations (name) VALUES ('0001_init.sql')"),
-    ]);
+  let applied = await appliedNames(db);
+  for (const m of MIGRATIONS) {
+    if (applied.has(m.name)) continue;
+    const statements = m.sql.split(';').map((s) => s.trim()).filter(Boolean);
+    try {
+      await db.batch([
+        ...statements.map((s) => db.prepare(s)),
+        db.prepare('INSERT OR IGNORE INTO d1_migrations (name) VALUES (?)').bind(m.name),
+      ]);
+    } catch (e) {
+      // 다른 요청이 동시에 적용했을 수 있습니다.
+      applied = await appliedNames(db);
+      if (!applied.has(m.name)) throw e;
+    }
   }
   ready.add(db);
 }

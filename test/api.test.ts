@@ -5,8 +5,8 @@ import { createD1, migrate } from './d1-shim.ts';
 import { todayKst } from '../src/worker/time.ts';
 import { cardStatus } from '../src/worker/billing.ts';
 import type { Card, Transaction } from '../src/worker/types.ts';
-import { readFileSync } from 'node:fs';
-import { SCHEMA_SQL } from '../src/worker/schema.ts';
+import { readFileSync, readdirSync } from 'node:fs';
+import { MIGRATIONS } from '../src/worker/schema.ts';
 
 const ORIGIN = 'http://localhost:8787';
 
@@ -162,10 +162,24 @@ test('카드 결제 예정: 이용기간·할부 나눔', () => {
 });
 
 test('schema.ts와 마이그레이션 SQL이 같다', () => {
-  const file = readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
   const norm = (s: string) =>
     s.split('\n').map((l) => l.replace(/\s*--.*$/, '')).filter((l) => l.trim()).join('\n').trim();
-  assert.equal(norm(SCHEMA_SQL), norm(file));
+  const files = readdirSync(new URL('../migrations/', import.meta.url)).filter((f) => f.endsWith('.sql')).sort();
+  assert.deepEqual(MIGRATIONS.map((m) => m.name), files);
+  for (const m of MIGRATIONS) {
+    const file = readFileSync(new URL(`../migrations/${m.name}`, import.meta.url), 'utf8');
+    assert.equal(norm(m.sql), norm(file), m.name);
+  }
+});
+
+test('0001만 적용된 DB에도 0002를 이어서 적용한다', async () => {
+  const DB = createD1();
+  DB.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8'));
+  DB.exec("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL); INSERT INTO d1_migrations (name) VALUES ('0001_init.sql')");
+  const res = await worker.fetch(new Request(ORIGIN + '/api/auth/me'), { DB, APP_PASSWORD: 'pw' } as never);
+  assert.equal(res.status, 200);
+  const cols = await DB.prepare('SELECT name FROM pragma_table_info(?)').bind('fixed_items').all<{ name: string }>();
+  assert.ok(cols.results.some((c) => c.name === 'auto'));
 });
 
 test('마이그레이션 없이 배포돼도 첫 요청 때 표를 만든다', async () => {

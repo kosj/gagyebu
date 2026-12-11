@@ -23,6 +23,7 @@ import { computeSummary } from './analytics.ts';
 import { ingestOne, issuerColor, loadRules, readPayload } from './ingest.ts';
 import { parseNotification } from './parser.ts';
 import { ensureSchema } from './schema.ts';
+import { describeOrganize, organizeFixed } from './fixed-auto.ts';
 import { addMonths, daysInMonth, isValidDate, isValidTime, parseMonth, splitDate, todayKst, ymd } from './time.ts';
 
 interface Ctx {
@@ -194,6 +195,7 @@ route('GET', '/api/summary', async ({ env, url }) => {
     getSetting(db, 'monthly_budget'),
     db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE status = 'unparsed'").first<{ n: number }>(),
   ]);
+  const dismissed = await db.prepare('SELECT keyword FROM fixed_dismissed').all<{ keyword: string }>();
   return json(
     computeSummary({
       month,
@@ -203,6 +205,7 @@ route('GET', '/api/summary', async ({ env, url }) => {
       fixed: fixed.results,
       budget: budget ? Number(budget) : null,
       inboxPending: pending?.n ?? 0,
+      dismissed: dismissed.results.map((d) => d.keyword),
     }),
   );
 });
@@ -484,6 +487,7 @@ route('POST', '/api/fixed', async (c) => {
   )
     .bind(f.name, f.type, f.category, f.amount, f.day, f.match_keyword, f.active)
     .run();
+  await c.env.DB.prepare('DELETE FROM fixed_dismissed WHERE keyword = ?').bind((f.match_keyword || f.name).trim()).run();
   return json({ id: Number(res.meta.last_row_id) }, 201);
 });
 
@@ -492,7 +496,7 @@ route('PATCH', '/api/fixed/:id', async (c) => {
   if (!existing) throw new HttpError(404, '항목을 찾지 못했어요.');
   const f = await readFixed(c, existing);
   await c.env.DB.prepare(
-    'UPDATE fixed_items SET name = ?, type = ?, category = ?, amount = ?, day = ?, match_keyword = ?, active = ? WHERE id = ?',
+    'UPDATE fixed_items SET name = ?, type = ?, category = ?, amount = ?, day = ?, match_keyword = ?, active = ?, auto = 0 WHERE id = ?',
   )
     .bind(f.name, f.type, f.category, f.amount, f.day, f.match_keyword, f.active, existing.id)
     .run();
@@ -500,7 +504,29 @@ route('PATCH', '/api/fixed/:id', async (c) => {
 });
 
 route('DELETE', '/api/fixed/:id', async ({ env, params }) => {
-  await env.DB.prepare('DELETE FROM fixed_items WHERE id = ?').bind(Number(params.id)).run();
+  const item = await env.DB.prepare('SELECT * FROM fixed_items WHERE id = ?').bind(Number(params.id)).first<FixedItem>();
+  if (!item) throw new HttpError(404, '항목을 찾지 못했어요.');
+  const stmts = [env.DB.prepare('DELETE FROM fixed_items WHERE id = ?').bind(item.id)];
+  // 지운 항목은 패턴 정리가 다시 등록하지 않도록 기억합니다.
+  stmts.push(
+    env.DB.prepare('INSERT OR IGNORE INTO fixed_dismissed (keyword) VALUES (?)').bind((item.match_keyword || item.name).trim()),
+  );
+  await env.DB.batch(stmts);
+  return json({ ok: true });
+});
+
+// 소비 패턴으로 지금 정리
+route('POST', '/api/fixed/organize', async ({ env }) => {
+  const result = await organizeFixed(env.DB, todayKst());
+  return json({ ...result, message: describeOrganize(result) });
+});
+
+// 후보를 '고정지출 아님'으로 표시
+route('POST', '/api/fixed/dismiss', async ({ env, req }) => {
+  const b = await body<{ keyword?: string }>(req);
+  const keyword = str(b.keyword, 60);
+  if (!keyword) throw new HttpError(400, '가맹점 이름이 필요해요.');
+  await env.DB.prepare('INSERT OR IGNORE INTO fixed_dismissed (keyword) VALUES (?)').bind(keyword).run();
   return json({ ok: true });
 });
 
@@ -645,6 +671,8 @@ export default {
 
   // 매일 새벽: 만료 세션·오래된 무시 알림 정리
   async scheduled(_event: unknown, env: Env, ctx: ExecutionContext): Promise<void> {
+    await ensureSchema(env.DB);
+    ctx.waitUntil(organizeFixed(env.DB, todayKst()));
     ctx.waitUntil(
       env.DB.batch([
         env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()),

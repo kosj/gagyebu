@@ -152,7 +152,7 @@ function openFixedSheet(item, onDone) {
       }
     };
     const del = async () => {
-      const ok = await confirmSheet('고정지출을 지울까요?', `${f.name} 항목이 목록에서 사라져요. 이미 기록된 결제는 그대로예요.`, { okText: '지우기', danger: true });
+      const ok = await confirmSheet('고정지출을 지울까요?', `${f.name} 항목이 목록에서 사라지고, 자동 정리도 다시 등록하지 않아요. 이미 기록된 결제는 그대로예요.`, { okText: '지우기', danger: true });
       if (!ok) return;
       await api(`/api/fixed/${item.id}`, { method: 'DELETE' });
       close(true);
@@ -169,11 +169,14 @@ function openFixedSheet(item, onDone) {
       h('label', { class: 'field' }, h('span', null, '카테고리'), catSel),
       h('label', { class: 'field' }, h('span', null, '알아볼 단어'), h('input', { class: 'input', value: f.match_keyword ?? '', maxlength: 40, placeholder: '비우면 이름으로 찾아요', oninput: (e) => (f.match_keyword = e.target.value.trim()) }),
         h('span', { class: 'hint' }, '이 단어가 들어간 결제가 들어오면 그달은 "납부"로 도장을 찍어요. 예) NETFLIX, SKT, 관리비')),
+      editing && item.auto ? h('p', { class: 'small muted' }, '소비 패턴으로 자동 등록된 항목이에요. 고쳐서 저장하면 직접 관리하는 항목으로 바뀌어요.') : null,
       editing ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!f.active, onchange: (e) => (f.active = e.target.checked ? 1 : 0) }), '사용 중 (끄면 목록과 합계에서 빠져요)') : null,
       h('div', { class: 'actions' }, editing ? h('button', { class: 'btn ghost', type: 'button', onclick: del }, '지우기') : null, h('button', { class: 'btn', type: 'submit' }, '저장')),
     );
   });
 }
+
+let organizedThisSession = false;
 
 export async function renderCards(root, ctx) {
   setTitle('카드·고정지출');
@@ -210,37 +213,91 @@ export async function renderCards(root, ctx) {
     ),
   );
 
-  // 고정지출
+  // 고정지출: 매달 소비 패턴으로 자동 정리 + 직접 추가
   const statusOf = new Map(summary.fixed.items.map((x) => [x.id, x]));
-  const fixedRows = fixed.items.map((f) => {
+  const fixedRow = (f) => {
     const st = statusOf.get(f.id);
+    const sub = [`매달 ${f.day}일`, f.type === 'income' ? '들어오는 돈' : f.category];
+    if (f.last_seen) sub.push(`최근 ${Number(f.last_seen.slice(5, 7))}/${Number(f.last_seen.slice(8, 10))}`);
+    let tag = null;
+    if (!f.active) tag = h('span', { class: 'tag' }, f.auto ? '쉬는 중' : '꺼짐');
+    else if (st) tag = h('span', { class: `tag${st.status === 'late' ? ' late' : st.status === 'due' ? ' due' : ''}` }, st.status === 'paid' ? '이번 달 냄' : st.status === 'late' ? '날짜 지남' : `D-${st.dday}`);
     return h(
       'button',
       { class: 'item-row', type: 'button', onclick: () => openFixedSheet(f, () => ctx.refresh()), style: { opacity: f.active ? '1' : '0.5' } },
       h('span', { class: 'emoji-dot', 'aria-hidden': 'true' }, emojiOf(f.category)),
-      h('span', null, h('span', { class: 'title', style: { display: 'block' } }, f.name), h('span', { class: 'sub', style: { display: 'block' } }, `매달 ${f.day}일  ${f.type === 'income' ? '들어오는 돈' : f.category}`)),
-      h('span', { style: { textAlign: 'right' } }, h('span', { class: 'amount', style: { display: 'block', fontWeight: '700' } }, won(f.amount)), st ? h('span', { class: `tag${st.status === 'late' ? ' late' : st.status === 'due' ? ' due' : ''}` }, st.status === 'paid' ? '이번 달 냄' : st.status === 'late' ? '날짜 지남' : `D-${st.dday}`) : null),
+      h(
+        'span',
+        null,
+        h('span', { class: 'title', style: { display: 'block' } }, f.name, f.auto ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, '자동') : null),
+        h('span', { class: 'sub', style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, sub.map((x) => h('span', null, x))),
+      ),
+      h('span', { style: { textAlign: 'right' } }, h('span', { class: 'amount', style: { display: 'block', fontWeight: '700' } }, won(f.amount)), tag),
     );
-  });
-  const monthlyFixed = fixed.items.filter((f) => f.active && f.type === 'expense').reduce((a, f) => a + f.amount, 0);
+  };
+  const expenseItems = fixed.items.filter((f) => f.type === 'expense');
+  const incomeItems = fixed.items.filter((f) => f.type === 'income');
+  const monthlyFixed = expenseItems.filter((f) => f.active).reduce((a, f) => a + f.amount, 0);
+  const autoCount = fixed.items.filter((f) => f.auto && f.active).length;
+
+  const organize = async (button, quiet = false) => {
+    if (button) button.disabled = true;
+    try {
+      const r = await api('/api/fixed/organize', { method: 'POST' });
+      const changed = r.added.length + r.updated.length + r.paused.length + r.resumed.length;
+      if (changed || !quiet) toast(r.message);
+      if (changed) ctx.refresh();
+    } catch (e) {
+      if (!quiet) toast(e.message);
+    } finally {
+      if (button) button.disabled = false;
+    }
+  };
+
+  const dismiss = async (c) => {
+    await api('/api/fixed/dismiss', { method: 'POST', body: { keyword: c.merchant } });
+    toast(`${c.merchant}은(는) 고정지출로 보지 않을게요`);
+    ctx.refresh();
+  };
+
+  const organizeBtn = h('button', { class: 'btn small', type: 'button', onclick: (e) => organize(e.currentTarget) }, '소비 패턴으로 다시 정리');
+
   root.append(
     h(
       'section',
       { class: 'section' },
       h('div', { class: 'section-head' }, h('h2', null, '고정지출'), monthlyFixed ? h('span', { class: 'sub' }, `한 달 ${won(monthlyFixed)}`) : null,
-        h('button', { class: 'more', type: 'button', onclick: () => openFixedSheet(null, () => ctx.refresh()) }, '+ 추가')),
-      h('div', { class: 'panel' }, fixedRows.length ? fixedRows : h('div', { class: 'empty' }, h('strong', null, '고정지출이 없어요'), '월세, 통신비, 보험료, 구독료처럼 매달 나가는 돈을 등록해 보세요.')),
+        h('button', { class: 'more', type: 'button', onclick: () => openFixedSheet(null, () => ctx.refresh()) }, '+ 직접 추가')),
+      h('div', { class: 'panel' }, expenseItems.length ? expenseItems.map(fixedRow) : h('div', { class: 'empty' }, h('strong', null, '고정지출이 없어요'), '매달 비슷한 날짜·금액으로 나가는 결제가 3달 이상 쌓이면 자동으로 등록돼요. 월세처럼 바로 넣고 싶은 건 직접 추가하세요.')),
+      incomeItems.length
+        ? h('div', null, h('div', { class: 'day-head' }, h('b', null, '고정수입')), h('div', { class: 'panel' }, incomeItems.map(fixedRow)))
+        : null,
       summary.fixed.candidates.map((c) =>
         h(
           'div',
           { class: 'suggest' },
           h('div', null, h('div', { style: { fontWeight: '600' } }, `${c.merchant} ${won(c.amount)}`), h('div', { class: 'small muted' }, `최근 ${c.months}달 동안 매달 ${c.day}일쯤 결제됐어요`)),
-          h('button', {
-            class: 'btn small', type: 'button',
-            onclick: () => openFixedSheet({ id: null, name: c.merchant, type: 'expense', amount: c.amount, day: c.day, category: c.category, match_keyword: c.merchant, active: 1 }, () => ctx.refresh()),
-          }, '등록'),
+          h('div', { style: { display: 'flex', gap: '6px' } },
+            h('button', { class: 'btn small ghost', type: 'button', onclick: () => dismiss(c) }, '아니에요'),
+            h('button', {
+              class: 'btn small', type: 'button',
+              onclick: () => openFixedSheet({ id: null, name: c.merchant, type: c.type || 'expense', amount: c.amount, day: c.day, category: c.category, match_keyword: c.merchant, active: 1 }, () => ctx.refresh()),
+            }, '등록')),
         ),
+      ),
+      h(
+        'div',
+        { class: 'panel pad', style: { marginTop: '12px', boxShadow: 'none', background: 'transparent', padding: '4px 2px' } },
+        h('p', { class: 'small muted', style: { margin: '0 0 10px' } },
+          `매일 새벽 지난 4달의 결제를 보고 고정지출을 정리해요${autoCount ? ` (지금 자동 항목 ${autoCount}개)` : ''}. 금액이 바뀌면 따라가고, 두 달 넘게 결제가 없으면 쉬게 해요. 지운 항목은 다시 등록하지 않고, 직접 고친 항목은 건드리지 않아요.`),
+        organizeBtn,
       ),
     ),
   );
+
+  // 이 화면을 처음 열 때 한 번, 조용히 최신 패턴으로 정리합니다.
+  if (!organizedThisSession) {
+    organizedThisSession = true;
+    organize(null, true);
+  }
 }

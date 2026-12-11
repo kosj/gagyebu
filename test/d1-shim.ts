@@ -39,7 +39,9 @@ export function createD1(file = ':memory:'): D1Database & { exec(sql: string): v
 }
 
 export function migrate(db: { exec(sql: string): void }, dir = join(import.meta.dirname, '..', 'migrations')) {
+  db.exec('CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)');
   for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql')).sort()) {
     db.exec(readFileSync(join(dir, f), 'utf8'));
+    db.exec(`INSERT INTO d1_migrations (name) VALUES ('${f}')`);
   }
 }

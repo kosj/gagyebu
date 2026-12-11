@@ -13,6 +13,8 @@ export interface SummaryInput {
   fixed: FixedItem[];
   budget: number | null;
   inboxPending: number;
+  /** 사용자가 '고정지출 아님'으로 지운 가맹점 */
+  dismissed?: string[];
 }
 
 const HOUR_BUCKETS = [
@@ -61,6 +63,70 @@ export function matchesFixed(t: Transaction, f: FixedItem): boolean {
   const kw = (f.match_keyword || f.name).trim().toUpperCase();
   if (!kw) return false;
   return t.merchant.toUpperCase().includes(kw) || (t.memo ?? '').toUpperCase().includes(kw);
+}
+
+export interface RecurringCandidate {
+  merchant: string;
+  type: 'expense' | 'income';
+  amount: number;
+  /** 가장 최근 결제 금액 (요금이 바뀌었는지 확인용) */
+  lastAmount: number;
+  lastDate: string;
+  day: number;
+  months: number;
+  category: string;
+}
+
+/**
+ * 매달 반복되는 결제 찾기: 기준 달 직전 4개월 중 3개월 이상, 한 달에 한 번꼴,
+ * 비슷한 날짜(표준편차 3일 이하)와 비슷한 금액(변동 20% 이하)으로 나간 가맹점.
+ */
+export function detectRecurring(
+  valid: Transaction[],
+  fixed: FixedItem[],
+  month: YM,
+  dismissed: string[] = [],
+): RecurringCandidate[] {
+  const keys: string[] = [];
+  for (let i = 1; i <= 4; i++) {
+    const ym = addMonths(month.y, month.m, -i);
+    keys.push(monthKey(ym.y, ym.m));
+  }
+  const dismissedKeys = new Set(dismissed.map((d) => merchantKey(d)));
+  const groups = new Map<string, Transaction[]>();
+  for (const t of valid) {
+    if (!keys.includes(t.date.slice(0, 7)) || !t.merchant) continue;
+    const k = `${t.type}|${merchantKey(t.merchant)}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(t);
+  }
+  const out: RecurringCandidate[] = [];
+  for (const [k, list] of groups) {
+    const months = new Set(list.map((t) => t.date.slice(0, 7)));
+    if (months.size < 3 || list.length > months.size + 1) continue;
+    if (dismissedKeys.has(k.split('|')[1])) continue;
+    const amounts = list.map((t) => t.amount);
+    const mean = amounts.reduce((a, b) => a + b, 0) / amounts.length;
+    const sd = Math.sqrt(amounts.reduce((a, b) => a + (b - mean) ** 2, 0) / amounts.length);
+    const days = list.map((t) => splitDate(t.date).d);
+    const dayMean = days.reduce((a, b) => a + b, 0) / days.length;
+    const daySd = Math.sqrt(days.reduce((a, b) => a + (b - dayMean) ** 2, 0) / days.length);
+    if (mean <= 0 || sd / mean > 0.2 || daySd > 3) continue;
+    if (fixed.some((f) => list.some((t) => matchesFixed(t, f)))) continue;
+    const sorted = [...list].sort((a, b) => a.date.localeCompare(b.date));
+    const last = sorted[sorted.length - 1];
+    out.push({
+      merchant: last.merchant,
+      type: last.type,
+      amount: median(amounts),
+      lastAmount: last.amount,
+      lastDate: last.date,
+      day: median(days),
+      months: months.size,
+      category: last.category,
+    });
+  }
+  return out.sort((a, b) => b.amount - a.amount);
 }
 
 export function computeSummary(input: SummaryInput) {
@@ -232,44 +298,8 @@ export function computeSummary(input: SummaryInput) {
   const fixedSpent = fixedSpentTx.reduce((a, t) => a + t.amount, 0);
   const variableSpent = expense - fixedSpent;
 
-  // 고정지출 후보: 지난 4개월 중 3개월 이상, 비슷한 금액으로 반복된 가맹점
-  const candidates: Array<{ merchant: string; amount: number; day: number; months: number; category: string }> = [];
-  {
-    const keys: string[] = [];
-    for (let i = 1; i <= 4; i++) {
-      const ym = addMonths(month.y, month.m, -i);
-      keys.push(monthKey(ym.y, ym.m));
-    }
-    const groups = new Map<string, Transaction[]>();
-    for (const t of valid) {
-      if (t.type !== 'expense' || !keys.includes(t.date.slice(0, 7)) || !t.merchant) continue;
-      const k = merchantKey(t.merchant);
-      if (!groups.has(k)) groups.set(k, []);
-      groups.get(k)!.push(t);
-    }
-    for (const [k, list] of groups) {
-      const months = new Set(list.map((t) => t.date.slice(0, 7)));
-      if (months.size < 3) continue;
-      const amounts = list.map((t) => t.amount);
-      const mean = amounts.reduce((a, b) => a + b, 0) / amounts.length;
-      const sd = Math.sqrt(amounts.reduce((a, b) => a + (b - mean) ** 2, 0) / amounts.length);
-      // 한 달에 한 번꼴, 비슷한 날짜에 결제된 것만 (자주 가는 식당은 제외)
-      const days = list.map((t) => splitDate(t.date).d);
-      const dayMean = days.reduce((a, b) => a + b, 0) / days.length;
-      const daySd = Math.sqrt(days.reduce((a, b) => a + (b - dayMean) ** 2, 0) / days.length);
-      if (mean <= 0 || sd / mean > 0.2 || list.length > months.size + 1 || daySd > 3) continue;
-      const already = fixed.some((f) => list.some((t) => matchesFixed(t, f)));
-      if (already) continue;
-      candidates.push({
-        merchant: displayName.get(k) ?? list[0].merchant,
-        amount: median(amounts),
-        day: median(list.map((t) => splitDate(t.date).d)),
-        months: months.size,
-        category: list[list.length - 1].category,
-      });
-    }
-    candidates.sort((a, b) => b.amount - a.amount);
-  }
+  // 고정지출 후보: 지난 4개월 중 3개월 이상, 비슷한 날짜·금액으로 반복된 결제
+  const candidates = detectRecurring(valid, fixed, month, input.dismissed ?? []);
 
   // 카드
   const cardItems: CardStatus[] = cards.map((c) => cardStatus(txs, c, today));
@@ -367,7 +397,7 @@ export function computeSummary(input: SummaryInput) {
       weekdayOnlyAvg: Math.round(weekdayOnlyAvg),
     },
     trend,
-    fixed: { items: fixedStatus, total: fixedTotal, paid: fixedPaid, spent: fixedSpent, variable: variableSpent, candidates: candidates.slice(0, 6) },
+    fixed: { items: fixedStatus, total: fixedTotal, paid: fixedPaid, spent: fixedSpent, variable: variableSpent, candidates: candidates.filter((c) => c.type === 'expense').slice(0, 6) },
     cards: { nextTotal, items: cardItems },
     insights: insights.slice(0, 4),
     inboxPending: input.inboxPending,
