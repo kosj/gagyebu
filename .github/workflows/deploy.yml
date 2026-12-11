@@ -32,18 +32,25 @@ jobs:
         with:
           node-version: 22
       - name: 배포 설정 확인
+        id: check
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::error::저장소 Settings → Secrets and variables → Actions에 CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID를 넣어 주세요 (README 참고)."
-            exit 1
+            echo "::warning::Cloudflare 값이 없어 배포를 건너뛰었어요. Settings → Secrets and variables → Actions에 CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, APP_PASSWORD를 넣고 이 워크플로를 다시 실행하세요 (README 참고)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
       - name: 의존성 설치
+        if: steps.check.outputs.ready == 'true'
         run: npm install --no-audit --no-fund
       - name: D1 마이그레이션
+        if: steps.check.outputs.ready == 'true'
         run: npx wrangler d1 migrations apply DB --remote
       - name: Worker 배포
+        if: steps.check.outputs.ready == 'true'
         run: npx wrangler deploy
       - name: 첫 로그인 비밀번호 등록
+        if: steps.check.outputs.ready == 'true'
         env:
           APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
         run: |
