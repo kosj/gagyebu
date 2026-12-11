@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gagyebu",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // API와 알림 수신 주소만 Worker가 먼저 받고, 나머지는 정적 파일로 바로 응답합니다.
+    "run_worker_first": ["/api/*", "/hook/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gagyebu-db",
+      "database_id": "69c8b97a-f5b5-4606-af24-737df761f38f",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // 매일 새벽 4시(KST): 만료된 로그인·오래된 무시 알림 정리
+  "triggers": { "crons": ["0 19 * * *"] },
+  "observability": { "enabled": true }
+}

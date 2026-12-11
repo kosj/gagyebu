@@ -1,0 +1,23 @@
+{
+  "name": "gagyebu",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "휴대폰 결제 알림으로 자동 기록되는 개인 가계부 (Cloudflare Workers + D1)",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply DB --local && wrangler dev",
+    "preview": "node test/preview-server.ts --demo",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "wrangler d1 migrations apply DB --remote",
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "typescript": "^5",
+    "wrangler": "^4"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

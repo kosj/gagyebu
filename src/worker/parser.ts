@@ -1,0 +1,334 @@
+// 카드사·은행·간편결제 알림 문장을 거래 정보로 바꾸는 파서
+// 특정 카드사 양식에 묶이지 않도록 "금액 / 날짜·시간 / 키워드 / 남는 글자 = 가맹점" 순서로 읽습니다.
+
+import { kstNow, pad2, timeKst, todayKst, ymd } from './time.ts';
+
+export interface NotificationInput {
+  text: string;
+  title?: string | null;
+  app?: string | null;
+  sender?: string | null;
+}
+
+export type ParsedKind = 'expense' | 'income' | 'cancel';
+export type PayMethod = 'credit' | 'debit' | 'account' | 'pay';
+
+export interface Parsed {
+  kind: ParsedKind;
+  amount: number;
+  date: string;
+  time: string | null;
+  merchant: string;
+  issuer: string | null;
+  cardHint: string | null;
+  method: PayMethod | null;
+  installment: number;
+  /** 카드대금·자동이체처럼 지출 분석에서 빼야 할 가능성이 큰 거래 */
+  likelyExcluded: boolean;
+}
+
+export interface ParseFailure {
+  kind: 'ignore';
+  reason: string;
+}
+
+// [정규식, 표시 이름] — 앞쪽(머리말)에서만 찾아 가맹점 이름과 헷갈리지 않게 합니다.
+const ISSUERS: Array<[RegExp, string]> = [
+  [/KB\s*국민|국민카드|국민은행|KB카드|KB스타|\[KB\]|^KB|KB\d/, 'KB국민'],
+  [/신한/, '신한'],
+  [/삼성카드|삼성\s*\d|삼성\s*\(|^\[?삼성/, '삼성'],
+  [/현대카드|^\[?현대\s*\(|^\[?현대\s*\d/, '현대'],
+  [/롯데카드|^\[?롯데\s*\(|^\[?롯데\s*\d|^\[?롯데\s*[\d*]{4}/, '롯데'],
+  [/하나카드|하나은행|^\[?하나\s*\(|^\[?하나\s*\d/, '하나'],
+  [/우리카드|우리은행|^\[?우리\s*\(|^\[?우리\s*\d/, '우리'],
+  [/NH\s*농협|농협|NH카드|^\[?NH/, 'NH농협'],
+  [/BC카드|비씨카드|\[BC\]|^BC/, 'BC'],
+  [/IBK|기업은행|기업카드/, 'IBK기업'],
+  [/씨티/, '씨티'],
+  [/카카오뱅크|카뱅/, '카카오뱅크'],
+  [/토스뱅크/, '토스뱅크'],
+  [/토스페이|토스\s*결제/, '토스페이'],
+  [/케이뱅크|K뱅크/, '케이뱅크'],
+  [/SC제일|제일은행/, 'SC제일'],
+  [/우체국/, '우체국'],
+  [/새마을/, '새마을금고'],
+  [/신협/, '신협'],
+  [/수협/, '수협'],
+  [/iM뱅크|대구은행|DGB/, 'iM뱅크'],
+  [/부산은행|경남은행|BNK/, 'BNK'],
+  [/광주은행|전북은행/, 'JB'],
+  [/카카오페이/, '카카오페이'],
+  [/네이버페이|N\s*pay|Npay/i, '네이버페이'],
+  [/페이코|PAYCO/i, '페이코'],
+];
+
+// 안드로이드 앱 패키지 이름에서 발급사 힌트를 얻습니다.
+const APP_HINTS: Array<[RegExp, string]> = [
+  [/kbcard|kbstar|kbbank/i, 'KB국민'],
+  [/shinhan|shcard|\.sol\b/i, '신한'],
+  [/samsungcard/i, '삼성'],
+  [/hyundaicard/i, '현대'],
+  [/lottecard|lcacapp/i, '롯데'],
+  [/hanacard|hanaskcard|hanabank|kebhana/i, '하나'],
+  [/wooricard|wooribank/i, '우리'],
+  [/nh\.|nonghyup|nhcard|nhallone/i, 'NH농협'],
+  [/bccard/i, 'BC'],
+  [/ibk/i, 'IBK기업'],
+  [/kakaobank/i, '카카오뱅크'],
+  [/kakaopay/i, '카카오페이'],
+  [/viva\.republica|toss/i, '토스'],
+  [/kbank/i, '케이뱅크'],
+  [/naverpay|naver/i, '네이버페이'],
+];
+
+const PAY_ISSUERS = new Set(['카카오페이', '네이버페이', '토스페이', '페이코']);
+const BANK_ONLY = new Set(['카카오뱅크', '토스뱅크', '케이뱅크', 'SC제일', '우체국', '새마을금고', '신협', '수협']);
+
+const IGNORE_RE =
+  /(결제\s*예정|청구\s*(금액|예정|서)|명세서|결제일\s*안내|\(광고\)|광고|이벤트|당첨|혜택\s*안내|쿠폰|인증번호|비밀번호|본인\s*확인|로그인|한도\s*(상향|변경|안내)|연체|미납|출금\s*예정|입금\s*예정|자동이체\s*(신청|등록|해지))/;
+const CANCEL_RE = /(승인\s*취소|취소\s*승인|결제\s*취소|매출\s*취소|취소\s*완료|\b취소\b|취소\s)/;
+const INCOME_RE = /(입금|받았|받은\s*돈|송금\s*받|급여|환급|캐시백\s*지급|이자\s*지급)/;
+const EXPENSE_RE = /(승인|결제|사용|출금|이체|송금|인출|자동납부|지불|구매)/;
+const CARD_RE = /(카드|승인|일시불|할부|체크|\d{1,2}\s*개월)/;
+const SKIP_AMOUNT_BEFORE = /(누적|잔액|잔고|한도|포인트|적립|가능|합계|총)\s*[:：]?\s*$/;
+
+function normalize(s: string): string {
+  return s
+    .replace(/\[?Web\s*발신\]?/gi, ' ')
+    .replace(/\[?국외\s*발신\]?/g, ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/ /g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function toInt(s: string): number {
+  return Number(s.replace(/[^\d]/g, ''));
+}
+
+interface AmountHit {
+  amount: number;
+  index: number;
+  end: number;
+}
+
+function findAmount(s: string): AmountHit | null {
+  const withWon = /([\d][\d,]{0,14})\s*원/g;
+  let m: RegExpExecArray | null;
+  while ((m = withWon.exec(s))) {
+    const before = s.slice(Math.max(0, m.index - 8), m.index);
+    if (SKIP_AMOUNT_BEFORE.test(before)) continue;
+    const amount = toInt(m[1]);
+    if (amount > 0) return { amount, index: m.index, end: m.index + m[0].length };
+  }
+  // 은행 알림은 '입금 3,000,000'처럼 '원'이 없을 때가 많습니다.
+  const afterKeyword = /(입금|출금|이체|송금|인출|결제|승인)\s*[:：]?\s*([\d]{1,3}(?:,\d{3})+|\d{2,9})(?![\d/:.])/g;
+  while ((m = afterKeyword.exec(s))) {
+    const amount = toInt(m[2]);
+    const idx = m.index + m[0].indexOf(m[2]);
+    if (amount > 0) return { amount, index: idx, end: idx + m[2].length };
+  }
+  const comma = /(?<![\d/:.])([\d]{1,3}(?:,\d{3})+)(?![\d])/g;
+  while ((m = comma.exec(s))) {
+    const before = s.slice(Math.max(0, m.index - 8), m.index);
+    if (SKIP_AMOUNT_BEFORE.test(before)) continue;
+    return { amount: toInt(m[1]), index: m.index, end: m.index + m[0].length };
+  }
+  return null;
+}
+
+interface DateHit {
+  month: number;
+  day: number;
+  time: string | null;
+  index: number;
+  end: number;
+}
+
+function findDateTime(s: string): DateHit | null {
+  const full = /(\d{1,2})\s*[/.\-월]\s*(\d{1,2})\s*일?\s*(?:\(?[월화수목금토일]\)?)?\s*(\d{1,2}):(\d{2})(?::\d{2})?/;
+  let m = full.exec(s);
+  if (m) {
+    const month = Number(m[1]);
+    const day = Number(m[2]);
+    const hh = Number(m[3]);
+    const mm = Number(m[4]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hh < 24 && mm < 60) {
+      return { month, day, time: `${pad2(hh)}:${pad2(mm)}`, index: m.index, end: m.index + m[0].length };
+    }
+  }
+  const dateOnly = /(?<![\d,])(\d{1,2})\s*[/월]\s*(\d{1,2})일?(?![\d,])/;
+  m = dateOnly.exec(s);
+  if (m) {
+    const month = Number(m[1]);
+    const day = Number(m[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const after = s.slice(m.index + m[0].length);
+      const t = /^\s*(\d{1,2}):(\d{2})/.exec(after);
+      return {
+        month,
+        day,
+        time: t ? `${pad2(Number(t[1]))}:${t[2]}` : null,
+        index: m.index,
+        end: m.index + m[0].length + (t ? t[0].length : 0),
+      };
+    }
+  }
+  const timeOnly = /(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])/.exec(s);
+  if (timeOnly) {
+    return {
+      month: 0,
+      day: 0,
+      time: `${pad2(Number(timeOnly[1]))}:${timeOnly[2]}`,
+      index: timeOnly.index,
+      end: timeOnly.index + timeOnly[0].length,
+    };
+  }
+  return null;
+}
+
+function resolveDate(hit: DateHit | null, receivedMs: number): { date: string; time: string | null } {
+  const now = kstNow(receivedMs);
+  if (!hit || hit.month === 0) {
+    return { date: todayKst(receivedMs), time: hit?.time ?? timeKst(receivedMs) };
+  }
+  let year = now.y;
+  // 1월 1일에 받은 12/31 알림처럼 연도가 넘어가는 경우
+  if (hit.month > now.m + 1) year -= 1;
+  const date = ymd(year, hit.month, hit.day);
+  return { date, time: hit.time };
+}
+
+export function detectIssuer(head: string, app?: string | null): string | null {
+  for (const [re, name] of ISSUERS) if (re.test(head)) return name;
+  if (app) for (const [re, name] of APP_HINTS) if (re.test(app)) return name;
+  return null;
+}
+
+function findCardHint(s: string): string | null {
+  const patterns = [
+    /\((\d{4})\)/,
+    /\(([\d*]{4})\)/,
+    /카드\s*(\d{4})(?!\d)/,
+    /(?<![\d,])(\d{4})\s*승인/,
+    /(?<![\d,])(\d\*\d\*)/,
+    /\*{2,}(\d{3,4})(?!\d)/,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(s);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+const NOISE_WORDS =
+  /(일시불|할부|무이자|\d{1,2}\s*개월|체크카드|체크|신용|해외승인|해외|국내|승인\s*취소|취소|승인|결제|사용|입금|출금|이체|송금|인출|자동이체|자동납부|완료|금액|가맹점|이용|내역|안내|님)/g;
+
+function cleanMerchant(x: string, issuer: string | null): string {
+  let s = x;
+  s = s.replace(/(누적|잔액|잔고|사용가능|가능한도|잔여한도|한도)\s*[:：]?\s*-?[\d,]+\s*원?/g, ' ');
+  s = s.replace(/-?[\d][\d,]*\s*원/g, ' ');
+  s = s.replace(/(?<![\d])[\d]{1,3}(?:,\d{3})+(?![\d])/g, ' ');
+  s = s.replace(/(→|->|⇒)\s*내?\s*[^\s]*(통장|계좌)[^\s]*/g, ' ');
+  s = s.replace(/내\s*[^\s]*(통장|계좌)[^\s]*/g, ' ');
+  s = s.replace(/[가-힣]\*[가-힣]?\s*님?/g, ' ');
+  s = s.replace(/[\d][\d*\-]{5,}[\d*]/g, ' ');
+  s = s.replace(/\([\d*]{4}\)|\d\*\d\*|\*{2,}\d+/g, ' ');
+  s = s.replace(/\d{1,2}\s*[/.]\s*\d{1,2}|\d{1,2}:\d{2}(:\d{2})?/g, ' ');
+  if (issuer) {
+    const esc = issuer.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    s = s.replace(new RegExp(`${esc}\\s*(카드|은행|뱅크|체크)?`, 'g'), ' ');
+  }
+  s = s.replace(/[가-힣A-Za-z]{1,6}(카드|은행)(?=\s|$|\d|\()/g, ' ');
+  s = s.replace(/(토스뱅크|카카오뱅크|케이뱅크|카카오페이|네이버페이|토스페이|토스)/g, ' ');
+  s = s.replace(NOISE_WORDS, ' ');
+  s = s.replace(/\b(KB|NH|BC|IBK)\b/g, ' ');
+  s = s.replace(/^\s*\d{4}\s+/, ' ');
+  s = s.replace(/[[\]{}()<>|/·•:：,;~!]+/g, ' ');
+  s = s.replace(/\s+/g, ' ').trim();
+  s = s.replace(/^[-–—\s]+|[-–—\s]+$/g, '');
+  return s.slice(0, 40);
+}
+
+export function parseNotification(input: NotificationInput, receivedMs: number = Date.now()): Parsed | ParseFailure {
+  const title = normalize(input.title ?? '');
+  const body = normalize(input.text ?? '');
+  const s = normalize(`${title} ${body}`);
+  if (!s) return { kind: 'ignore', reason: '내용이 비어 있어요' };
+
+  // '입출금통장' 같은 단어가 출금으로 읽히지 않도록 판별용 문장에서 지웁니다.
+  const k = s.replace(/입출금/g, ' ');
+  const hasTxWord = EXPENSE_RE.test(k) || INCOME_RE.test(k) || /(일시불|할부|\d{1,2}\s*개월)/.test(k);
+  if (IGNORE_RE.test(s) && !/(승인|입금되|출금되|결제되|결제\s*완료)/.test(s)) {
+    return { kind: 'ignore', reason: '결제·입출금 알림이 아니에요 (안내/광고)' };
+  }
+  if (!hasTxWord) return { kind: 'ignore', reason: '결제·입금 관련 단어가 없어요' };
+
+  const amountHit = findAmount(s);
+  if (!amountHit) return { kind: 'ignore', reason: '금액을 찾지 못했어요' };
+  if (amountHit.amount > 1_000_000_000) return { kind: 'ignore', reason: '금액이 너무 커요' };
+
+  // 머리말: 제목 + 본문의 금액 앞부분. 발급사는 여기서만 찾습니다.
+  const head = `${title} ${s.slice(0, Math.min(amountHit.index, 40))}`;
+  const issuer = detectIssuer(head.trim(), input.app ?? input.sender ?? null);
+
+  let kind: ParsedKind;
+  if (CANCEL_RE.test(k) && /(승인|결제|매출|취소)/.test(k)) kind = 'cancel';
+  else if (INCOME_RE.test(k) && !/(출금|결제|승인|지불)/.test(k.replace(/입금/g, ''))) kind = 'income';
+  else if (/입금/.test(k) && !/출금/.test(k)) kind = 'income';
+  else kind = 'expense';
+
+  const dt = findDateTime(s);
+  const { date, time } = resolveDate(dt, receivedMs);
+
+  let installment = 1;
+  const inst = /(\d{1,2})\s*개월/.exec(s);
+  if (inst) {
+    const n = Number(inst[1]);
+    if (n >= 2 && n <= 36) installment = n;
+  }
+
+  const isCardish = CARD_RE.test(k) && !(issuer && BANK_ONLY.has(issuer) && !/카드|체크/.test(k));
+  let method: PayMethod | null;
+  if (issuer && PAY_ISSUERS.has(issuer)) method = 'pay';
+  else if (isCardish && /(승인|일시불|할부|개월|카드)/.test(k) && !/(입금|출금)/.test(k)) {
+    method = /체크/.test(k) ? 'debit' : 'credit';
+  } else if (/(입금|출금|이체|송금|인출|자동이체|자동납부)/.test(k)) method = 'account';
+  else method = isCardish ? 'credit' : null;
+
+  // 가맹점: 날짜·시간 뒤의 남은 글자를 먼저 보고, 없으면 앞부분을 봅니다.
+  let merchant = '';
+  if (dt) merchant = cleanMerchant(s.slice(dt.end), issuer);
+  if (!merchant) {
+    const before = dt ? s.slice(0, dt.index) : s;
+    merchant = cleanMerchant(before, issuer);
+  }
+  if (!merchant && body && title) merchant = cleanMerchant(body, issuer);
+
+  const cardHint = method === 'credit' || method === 'debit' ? findCardHint(s) : null;
+
+  // 통장에서 카드값이 빠져나간 알림: 카드 승인 알림과 이중으로 잡히지 않게 분석에서 빼도록 표시합니다.
+  let likelyExcluded = false;
+  if (kind === 'expense' && method === 'account') {
+    const tail = dt ? s.slice(dt.end) : s;
+    const cardPay = /([가-힣A-Z]{1,6})카드(?!\s*\d{4}\s*승인)/.exec(tail);
+    if (cardPay || /카드\s*(대금|결제)/.test(s)) {
+      likelyExcluded = true;
+      if (cardPay) merchant = `${cardPay[1]}카드 대금`;
+      else if (!merchant) merchant = '카드 대금';
+    }
+  }
+
+  return {
+    kind,
+    amount: amountHit.amount,
+    date,
+    time,
+    merchant,
+    issuer,
+    cardHint,
+    method,
+    installment: method === 'credit' ? installment : 1,
+    likelyExcluded,
+  };
+}
