@@ -22,6 +22,7 @@ import { CATEGORIES, classify, isValidCategory } from './categories.ts';
 import { computeSummary } from './analytics.ts';
 import { ingestOne, issuerColor, loadRules, readPayload } from './ingest.ts';
 import { parseNotification } from './parser.ts';
+import { ensureSchema } from './schema.ts';
 import { addMonths, daysInMonth, isValidDate, isValidTime, parseMonth, splitDate, todayKst, ymd } from './time.ts';
 
 interface Ctx {
@@ -609,6 +610,7 @@ async function dispatch(req: Request, env: Env): Promise<Response> {
     if (env.ASSETS) return env.ASSETS.fetch(req);
     return new Response('Not found', { status: 404 });
   }
+  await ensureSchema(env.DB);
   const method = req.method === 'HEAD' ? 'GET' : req.method;
   for (const r of routes) {
     if (r.method !== method) continue;

@@ -67,6 +67,14 @@ GitHub Actions가 테스트 → DB 마이그레이션 → 배포 → 비밀번�
 
 > 비밀번호를 앱에서 바꾸면 DB에 해시로 저장되고, 그 뒤로는 `APP_PASSWORD`보다 DB 값이 우선합니다.
 
+### Cloudflare 대시보드에서 Git으로 연결해 배포한 경우
+
+Workers 화면의 "Git 저장소 가져오기"(Workers Builds)로 배포해도 됩니다. 이때는 GitHub Secrets를 쓰지 않으니:
+
+- **비밀번호**: Workers 및 Pages → `gagyebu` → 설정 → 변수 및 비밀 → 추가 → 유형 **비밀(Secret)**, 이름 `APP_PASSWORD`
+- **데이터베이스 표**: 마이그레이션 단계가 없어도 첫 요청 때 Worker가 스스로 만듭니다.
+- GitHub Actions 배포와 함께 쓰면 같은 코드를 두 번 배포하게 되니 한쪽만 쓰세요.
+
 ## 휴대폰 알림 연결
 
 자세한 설정 순서와 시험 방법은 **[docs/notification-setup.md](docs/notification-setup.md)** 에 있어요. 요약하면:

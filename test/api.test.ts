@@ -5,6 +5,8 @@ import { createD1, migrate } from './d1-shim.ts';
 import { todayKst } from '../src/worker/time.ts';
 import { cardStatus } from '../src/worker/billing.ts';
 import type { Card, Transaction } from '../src/worker/types.ts';
+import { readFileSync } from 'node:fs';
+import { SCHEMA_SQL } from '../src/worker/schema.ts';
 
 const ORIGIN = 'http://localhost:8787';
 
@@ -157,4 +159,23 @@ test('카드 결제 예정: 이용기간·할부 나눔', () => {
   assert.equal(s2.next!.closed, false);
   assert.equal(s2.next!.amount, 2000); // 11/17 이용분은 이미 지난 12/1에 결제됨
   assert.equal(s2.following!.amount, 0);
+});
+
+test('schema.ts와 마이그레이션 SQL이 같다', () => {
+  const file = readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8');
+  const norm = (s: string) =>
+    s.split('\n').map((l) => l.replace(/\s*--.*$/, '')).filter((l) => l.trim()).join('\n').trim();
+  assert.equal(norm(SCHEMA_SQL), norm(file));
+});
+
+test('마이그레이션 없이 배포돼도 첫 요청 때 표를 만든다', async () => {
+  const DB = createD1();
+  const env = { DB, APP_PASSWORD: 'pw' };
+  const res = await worker.fetch(new Request(ORIGIN + '/api/auth/me'), env as never);
+  assert.equal(res.status, 200);
+  const login = await worker.fetch(
+    new Request(ORIGIN + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"password":"pw"}' }),
+    env as never,
+  );
+  assert.equal(login.status, 200);
 });
