@@ -47,11 +47,13 @@ function toInput(item: unknown): NotificationInput | null {
   const text = pickString(obj, TEXT_KEYS);
   const title = pickString(obj, TITLE_KEYS);
   if (!text && !title) return null;
+  const posted = Number(pickString(obj, ['postedat', 'posted_at', 'posttime', 'timestamp', 'when']));
   return {
     text: text ?? '',
     title: title ?? null,
     app: pickString(obj, APP_KEYS) ?? null,
     sender: pickString(obj, SENDER_KEYS) ?? null,
+    postedAt: Number.isFinite(posted) && posted > 0 ? (posted < 1e12 ? posted * 1000 : posted) : null,
   };
 }
 
@@ -182,7 +184,9 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
     return { status: 'duplicate', inboxId: id, reason: '같은 알림이 이미 들어왔어요' };
   }
 
-  const p = parseNotification(input, nowMs);
+  // 휴대폰이 알려 준 알림 시각이 그럴듯하면(최근 7일 이내) 그 시각 기준으로 날짜를 잡습니다.
+  const when = input.postedAt && input.postedAt <= nowMs + 5 * 60_000 && input.postedAt >= nowMs - 7 * 86_400_000 ? input.postedAt : nowMs;
+  const p = parseNotification(input, when);
   if (p.kind === 'ignore') {
     const status = p.reason.includes('금액') ? 'unparsed' : 'ignored';
     const id = await addInbox(db, input, hash, status, null, p.reason);

@@ -8,6 +8,8 @@ export interface NotificationInput {
   title?: string | null;
   app?: string | null;
   sender?: string | null;
+  /** 알림이 휴대폰에 올라온 시각(ms). 재전송이 늦어져도 날짜를 맞게 잡는 데 씁니다. */
+  postedAt?: number | null;
 }
 
 export type ParsedKind = 'expense' | 'income' | 'cancel';

@@ -193,3 +193,22 @@ test('마이그레이션 없이 배포돼도 첫 요청 때 표를 만든다', a
   );
   assert.equal(login.status, 200);
 });
+
+test('postedAt(알림 시각)으로 날짜를 잡는다', async () => {
+  const DB = createD1();
+  migrate(DB);
+  const env = { DB, APP_PASSWORD: 'pw' };
+  await DB.prepare("INSERT INTO settings (key, value) VALUES ('ingest_token', 'tok')").run();
+  const posted = Date.now() - 2 * 86_400_000; // 이틀 전 알림이 늦게 도착
+  const res = await worker.fetch(
+    new Request(ORIGIN + '/hook/tok', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '토스뱅크', text: '입금 50,000원 | 김민지', app: 'viva.republica.toss', postedAt: posted }),
+    }),
+    env as never,
+  );
+  const data = await res.json();
+  assert.equal(data.status, 'parsed');
+  assert.equal(data.transaction.date, new Date(posted + 9 * 3600e3).toISOString().slice(0, 10));
+});
