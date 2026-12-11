@@ -48,7 +48,11 @@
 
 GitHub Actions가 테스트 → DB 마이그레이션 → 배포 → 비밀번호 등록까지 합니다. 아래 값 3개만 넣으면 돼요.
 
-1. **Cloudflare API 토큰 만들기**: dash.cloudflare.com → 내 프로필 → API 토큰 → 토큰 만들기 → "Cloudflare Workers 편집" 템플릿 → 권한에 **계정 · D1 · 편집** 추가 → 계정 리소스는 내 계정만 → 생성 후 토큰 복사
+1. **Cloudflare API 토큰 만들기**: 아래 링크를 열면 필요한 권한(Workers 스크립트 편집, D1 편집, 계정 설정 읽기)이 미리 채워진 화면이 나와요. 계정을 고르고 → 요약으로 계속 → 토큰 만들기 → 토큰 복사.
+
+   [필요 권한이 채워진 토큰 만들기](https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22d1%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%5D&name=gagyebu%20deploy)
+
+   직접 고를 때는 "사용자 지정 토큰"에서 권한 행을 추가하고 첫 칸 **계정(Account)** → 둘째 칸에서 **D1** 검색 → **편집(Edit)**. 같은 방법으로 **Workers 스크립트 · 편집**, **계정 설정 · 읽기**도 넣어 주세요.
 2. **계정 ID 복사**: Cloudflare 대시보드 → Workers 및 Pages 화면 오른쪽의 계정 ID
 3. **GitHub 저장소 Secrets 등록**: 이 저장소 → Settings → Secrets and variables → Actions → New repository secret
 
