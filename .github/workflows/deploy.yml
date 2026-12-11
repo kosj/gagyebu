@@ -45,7 +45,13 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: D1 마이그레이션
         if: steps.check.outputs.ready == 'true'
-        run: npx wrangler d1 migrations apply DB --remote
+        # 토큰에 D1 권한이 없어도 배포는 계속합니다. Worker가 첫 요청 때 빠진 마이그레이션을 스스로 적용해요.
+        continue-on-error: true
+        run: |
+          npx wrangler d1 migrations apply DB --remote || {
+            echo "::warning::D1 마이그레이션을 건너뛰었어요 (API 토큰에 D1 편집 권한이 없거나 계정 ID가 다를 수 있어요). Worker가 첫 요청 때 스스로 적용합니다."
+            exit 1
+          }
       - name: Worker 배포
         if: steps.check.outputs.ready == 'true'
         run: npx wrangler deploy
