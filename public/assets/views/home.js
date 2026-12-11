@@ -195,7 +195,7 @@ function cardsSection(s, ctx) {
     'div',
     { class: 'section-head' },
     h('h2', null, '카드 결제 예정'),
-    h('a', { class: 'more', href: '#/cards' }, '카드 관리'),
+    h('a', { class: 'more', href: '#cards' }, '카드 관리'),
   );
   if (!items.length) {
     return h(
@@ -224,7 +224,7 @@ function increasesSection(s, animateMarks) {
     { class: 'section-head' },
     h('h2', null, '늘어난 소비'),
     h('span', { class: 'sub' }, s.isCurrent ? `지난달 ${s.prev.comparableDay}일까지와 비교` : '지난달과 비교'),
-    h('a', { class: 'more', href: '#/analysis' }, '전체 분석'),
+    h('a', { class: 'more', href: '#analysis' }, '전체 분석'),
   );
   if (!s.increases.length) {
     return h('section', { class: 'section' }, head, h('div', { class: 'panel' }, h('div', { class: 'empty' }, h('strong', null, '지난달보다 늘어난 항목이 없어요'), '이대로만 가면 돼요.')));
@@ -271,7 +271,7 @@ function fixedSection(s, ctx, animateStamps) {
     { class: 'section-head' },
     h('h2', null, '고정지출'),
     f.items.length ? h('span', { class: 'sub' }, `${won(f.paid)} / ${won(f.total)}`) : null,
-    h('a', { class: 'more', href: '#/cards' }, '관리'),
+    h('a', { class: 'more', href: '#cards' }, '관리'),
   );
   const stamps = [];
   const rows = f.items.map((it) => {

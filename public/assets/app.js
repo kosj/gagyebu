@@ -16,7 +16,8 @@ const ROUTES = {
   analysis: { view: renderAnalysis, nav: 'analysis' },
   list: { view: renderList, nav: 'list' },
   cards: { view: renderCards, nav: 'cards' },
-  settings: { view: renderSettings, nav: 'settings' },
+  config: { view: renderSettings, nav: 'config' },
+  settings: { view: renderSettings, nav: 'config' },
   inbox: { view: renderInbox, nav: 'list' },
 };
 
@@ -25,7 +26,7 @@ const NAV = [
   ['analysis', '분석', 'chart'],
   ['list', '내역', 'list'],
   ['cards', '카드·고정', 'card'],
-  ['settings', '설정', 'gear'],
+  ['config', '설정', 'gear'],
 ];
 
 let main;
@@ -35,7 +36,7 @@ let cleanup = null;
 let pollTimer = null;
 
 function navigate(path) {
-  location.hash = `#/${path}`;
+  location.hash = path ? `#${path}` : '#home';
 }
 
 function refresh() {
@@ -57,7 +58,7 @@ const ctx = {
 
 function currentRoute() {
   const path = location.hash.replace(/^#\/?/, '').split('?')[0];
-  return ROUTES[path] ? path : '';
+  return ROUTES[path] ? path : '';  // #home, 빈 해시 → 홈
 }
 
 async function render(withTransition = true) {
@@ -90,7 +91,7 @@ function buildShell() {
   main = h('main', { id: 'view', class: 'app', tabindex: '-1' });
   const inner = h('div', { class: 'nav-inner' });
   navLinks = NAV.map(([key, label, ic]) => {
-    const a = h('a', { href: `#/${key}` }, icon(ic), h('span', null, label));
+    const a = h('a', { href: key ? `#${key}` : '#home' }, icon(ic), h('span', null, label));
     inner.append(a);
     return [key, a];
   });
