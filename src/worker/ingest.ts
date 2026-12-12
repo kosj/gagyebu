@@ -132,6 +132,30 @@ async function findOrCreateCard(db: D1Database, p: Parsed): Promise<number | nul
   return Number(res.meta.last_row_id);
 }
 
+// 결제 알림이 아닌 게 분명한 앱 (포워더에 앱 필터를 안 걸었을 때 대화 내용이 결제로 읽히지 않게)
+const NON_FINANCE_APPS = [
+  /^com\.anthropic\./, /^com\.openai\./, /^com\.google\.android\.apps\.bard/, /^com\.microsoft\.copilot/,
+  /^com\.google\.android\.youtube/, /^com\.instagram\./, /^com\.facebook\./, /^com\.twitter\./, /^com\.discord/,
+  /^com\.slack/, /^org\.telegram\./, /^com\.cardmoa\.forwarder$/,
+];
+
+const NO_AMOUNT_NOTE = '금액이 없는 결제 알림이에요. 눌러서 금액만 넣어 주세요';
+
+function bigrams(s: string): Set<string> {
+  const t = s.toUpperCase().replace(/[^0-9A-Z가-힣]/g, '');
+  const out = new Set<string>();
+  for (let i = 0; i < t.length - 1; i++) out.add(t.slice(i, i + 2));
+  return out;
+}
+
+/** 두 가맹점 이름이 같은 곳으로 보이는지 (글자 두 개짜리 조각이 2개 이상 겹치면) */
+export function sameMerchant(a: string, b: string): boolean {
+  const A = bigrams(a);
+  let n = 0;
+  for (const g of bigrams(b)) if (A.has(g) && ++n >= 2) return true;
+  return false;
+}
+
 function minutes(t: string | null): number | null {
   if (!t) return null;
   return Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
@@ -186,7 +210,30 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
 
   // 휴대폰이 알려 준 알림 시각이 그럴듯하면(최근 7일 이내) 그 시각 기준으로 날짜를 잡습니다.
   const when = input.postedAt && input.postedAt <= nowMs + 5 * 60_000 && input.postedAt >= nowMs - 7 * 86_400_000 ? input.postedAt : nowMs;
+  if (input.app && NON_FINANCE_APPS.some((re) => re.test(input.app!))) {
+    const id = await addInbox(db, input, hash, 'ignored', null, '금융 앱 알림이 아니에요');
+    return { status: 'ignored', inboxId: id, reason: '금융 앱 알림이 아니에요' };
+  }
+
   const p = parseNotification(input, when);
+  if (p.kind !== 'ignore' && p.needsAmount) {
+    // 같은 결제가 카드 승인 알림으로 이미 들어왔으면 그걸로 충분합니다.
+    const { results } = await db
+      .prepare("SELECT id, time, merchant FROM transactions WHERE date = ? AND type = 'expense' AND canceled = 0 AND origin = 'notification'")
+      .bind(p.date)
+      .all<{ id: number; time: string | null; merchant: string }>();
+    const pm = minutes(p.time);
+    const hit = results.find((t) => {
+      const tm = minutes(t.time);
+      return pm !== null && tm !== null && Math.abs(pm - tm) <= 10 && sameMerchant(t.merchant, p.merchant);
+    });
+    if (hit) {
+      const id = await addInbox(db, input, hash, 'duplicate', hit.id, '카드 결제 알림으로 이미 기록됐어요');
+      return { status: 'duplicate', inboxId: id, reason: '카드 결제 알림으로 이미 기록됐어요' };
+    }
+    const id = await addInbox(db, input, hash, 'unparsed', null, `${NO_AMOUNT_NOTE} (${p.merchant || '가맹점 모름'})`);
+    return { status: 'unparsed', inboxId: id, reason: NO_AMOUNT_NOTE };
+  }
   if (p.kind === 'ignore') {
     const status = p.reason.includes('금액') ? 'unparsed' : 'ignored';
     const id = await addInbox(db, input, hash, status, null, p.reason);
@@ -242,6 +289,25 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
   const txId = Number(res.meta.last_row_id);
   const inboxId = await addInbox(db, input, hash, 'parsed', txId, null);
   await db.prepare('UPDATE transactions SET inbox_id = ? WHERE id = ?').bind(inboxId, txId).run();
+  if (type === 'expense' && p.time) {
+    // 먼저 들어온 '금액 없는 결제 알림'(네이버페이 등)이 이 결제라면 알림함에서 정리합니다.
+    const { results: waiting } = await db
+      .prepare("SELECT id, title, text, received_at FROM inbox WHERE status = 'unparsed' AND note LIKE ? AND received_at > datetime('now', '-1 day')")
+      .bind(`${NO_AMOUNT_NOTE}%`)
+      .all<{ id: number; title: string | null; text: string; received_at: string }>();
+    for (const w of waiting) {
+      const wp = parseNotification({ title: w.title, text: w.text }, Date.parse(w.received_at.replace(' ', 'T') + 'Z'));
+      if (wp.kind === 'ignore' || wp.date !== p.date) continue;
+      const a = minutes(wp.time);
+      const b = minutes(p.time);
+      if (a !== null && b !== null && Math.abs(a - b) <= 10 && sameMerchant(wp.merchant, p.merchant)) {
+        await db
+          .prepare("UPDATE inbox SET status = 'duplicate', transaction_id = ?, note = '카드 결제 알림으로 기록됐어요' WHERE id = ?")
+          .bind(txId, w.id)
+          .run();
+      }
+    }
+  }
   const tx = await db.prepare('SELECT * FROM transactions WHERE id = ?').bind(txId).first<Transaction>();
   return { status: 'parsed', inboxId, transaction: tx ?? undefined };
 }

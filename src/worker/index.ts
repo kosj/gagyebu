@@ -362,6 +362,7 @@ route('POST', '/api/parse', async (c) => {
   const b = await body<{ text?: string; title?: string }>(c.req);
   const text = str(b.text, 2000) ?? '';
   const parsed = parseNotification({ text, title: str(b.title, 200) });
+  // 금액 없는 결제 알림(네이버페이 등)도 가맹점·시각을 채워 주고 금액만 묻습니다.
   if (parsed.kind === 'ignore') return json({ ok: false, reason: parsed.reason });
   const rules = await loadRules(c.env.DB);
   const type = parsed.kind === 'income' ? 'income' : 'expense';

@@ -129,3 +129,16 @@ test('가맹점 자동 분류', () => {
   assert.equal(classify('급여', 'income'), '급여');
   assert.equal(classify('김밥천국', 'expense', [{ keyword: '김밥천국', category: '카페·간식' }]), '카페·간식');
 });
+
+test('네이버페이 현장결제처럼 금액 없는 결제 알림은 가맹점·시각만 살린다', () => {
+  const r = parseNotification(
+    { title: '관악인헌시장점(메가MGC커피)', text: '아메리카노  외 1건 상품이 결제되었습니다.', app: 'com.nhn.android.search' },
+    NOW,
+  ) as Parsed;
+  assert.equal(r.kind, 'expense');
+  assert.equal(r.needsAmount, true);
+  assert.equal(r.amount, 0);
+  assert.equal(r.merchant, '메가MGC커피 관악인헌시장점');
+  assert.equal(r.issuer, '네이버페이');
+  assert.equal(classify(r.merchant, 'expense'), '카페·간식');
+});

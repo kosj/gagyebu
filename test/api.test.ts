@@ -212,3 +212,24 @@ test('postedAt(알림 시각)으로 날짜를 잡는다', async () => {
   assert.equal(data.status, 'parsed');
   assert.equal(data.transaction.date, new Date(posted + 9 * 3600e3).toISOString().slice(0, 10));
 });
+
+test('금액 없는 네이버페이 알림 → 알림함, 뒤이어 온 카드 승인으로 정리', async () => {
+  const { call } = setup();
+  await call('POST', '/api/auth/login', { password: 'correct horse' });
+  const hook = new URL((await call('GET', '/api/settings')).data.hookUrl).pathname;
+  const now = new Date(Date.now() + 9 * 3600e3);
+  const md = `${now.getUTCMonth() + 1}/${now.getUTCDate()}`;
+  const hm = now.toISOString().slice(11, 16);
+
+  const naver = await call('POST', hook, { title: '관악인헌시장점(메가MGC커피)', text: '아메리카노  외 1건 상품이 결제되었습니다.', app: 'com.nhn.android.search' });
+  assert.equal(naver.data.status, 'unparsed');
+  assert.equal((await call('GET', '/api/inbox')).data.pending, 1);
+
+  const card = await call('POST', hook, { text: `신한카드(1234)승인 홍*동 6,300원(일시불)${md} ${hm} 메가엠지씨커피 관악인헌시장점 누적10,000원` });
+  assert.equal(card.data.status, 'parsed');
+  assert.equal((await call('GET', '/api/inbox')).data.pending, 0);
+
+  // 대화 앱 알림은 무시
+  const chat = await call('POST', hook, { title: '대화', text: '스타벅스 12,500원 결제 승인', app: 'com.anthropic.claude' });
+  assert.equal(chat.data.status, 'ignored');
+});

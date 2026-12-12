@@ -55,7 +55,7 @@ export function openTxSheet(tx, preset = null, { onSaved } = {}) {
       const run = async () => {
         result.textContent = '읽는 중…';
         try {
-          const r = await api('/api/parse', { method: 'POST', body: { text: ta.value } });
+          const r = await api('/api/parse', { method: 'POST', body: { text: ta.value, title: ta.value === preset?.text ? preset?.title ?? '' : '' } });
           if (!r.ok) {
             result.textContent = `${r.reason}. 직접 입력으로 기록해 주세요.`;
             return;
@@ -72,8 +72,9 @@ export function openTxSheet(tx, preset = null, { onSaved } = {}) {
           const card = state.cards.find((c) => c.issuer === p.issuer && (!p.cardHint || !c.last4 || c.last4 === p.cardHint));
           f.card_id = card?.id ?? '';
           if (p.kind === 'cancel') f.canceled = true;
-          toast('알림을 읽었어요. 확인하고 저장해 주세요.');
+          toast(p.needsAmount ? '알림에 금액이 없어요. 금액만 넣어 주세요.' : '알림을 읽었어요. 확인하고 저장해 주세요.');
           switchTo('form');
+          if (p.needsAmount) setTimeout(() => body.querySelector('.amount-input')?.focus(), 80);
         } catch (e) {
           result.textContent = e.message;
         }

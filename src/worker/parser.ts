@@ -27,6 +27,8 @@ export interface Parsed {
   installment: number;
   /** 카드대금·자동이체처럼 지출 분석에서 빼야 할 가능성이 큰 거래 */
   likelyExcluded: boolean;
+  /** 결제 완료 알림인데 금액이 없음 (예: 네이버페이 현장결제). amount 는 0 */
+  needsAmount?: boolean;
 }
 
 export interface ParseFailure {
@@ -80,7 +82,7 @@ const APP_HINTS: Array<[RegExp, string]> = [
   [/kakaopay/i, '카카오페이'],
   [/viva\.republica|toss/i, '토스'],
   [/kbank/i, '케이뱅크'],
-  [/naverpay|naver/i, '네이버페이'],
+  [/naverpay|naverfin|naver|com\.nhn\.android/i, '네이버페이'],
 ];
 
 const PAY_ISSUERS = new Set(['카카오페이', '네이버페이', '토스페이', '페이코']);
@@ -93,6 +95,17 @@ const INCOME_RE = /(입금|받았|받은\s*돈|송금\s*받|급여|환급|캐시
 const EXPENSE_RE = /(승인|결제|사용|출금|이체|송금|인출|자동납부|지불|구매)/;
 const CARD_RE = /(카드|승인|일시불|할부|체크|\d{1,2}\s*개월)/;
 const SKIP_AMOUNT_BEFORE = /(누적|잔액|잔고|한도|포인트|적립|가능|합계|총)\s*[:：]?\s*$/;
+
+const PAID_NO_AMOUNT_RE = /(결제(가)?\s*(되었|됐|완료)|구매(가)?\s*(되었|완료)|주문(이)?\s*완료)/;
+
+/** "관악인헌시장점(메가MGC커피)" → "메가MGC커피 관악인헌시장점" */
+function merchantFromTitle(title: string): string {
+  const t = title.replace(/\[.*?\]/g, '').trim();
+  if (!t || /(카드|은행|뱅크|페이|결제|알림)$/.test(t)) return '';
+  const m = /^(.+?)\s*\(([^()]+)\)$/.exec(t);
+  if (m) return `${m[2].trim()} ${m[1].trim()}`.slice(0, 40);
+  return t.slice(0, 40);
+}
 
 function normalize(s: string): string {
   return s
@@ -267,7 +280,28 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
   if (!hasTxWord) return { kind: 'ignore', reason: '결제·입금 관련 단어가 없어요' };
 
   const amountHit = findAmount(s);
-  if (!amountHit) return { kind: 'ignore', reason: '금액을 찾지 못했어요' };
+  if (!amountHit) {
+    // 네이버페이 현장결제처럼 "결제되었습니다"만 오고 금액이 없는 알림: 가맹점·시각만 살려 둡니다.
+    if (PAID_NO_AMOUNT_RE.test(k) && !CANCEL_RE.test(k)) {
+      const dt = findDateTime(s);
+      const { date, time } = resolveDate(dt, receivedMs);
+      const issuer = detectIssuer(title || s.slice(0, 30), input.app ?? input.sender ?? null);
+      return {
+        kind: 'expense',
+        amount: 0,
+        date,
+        time,
+        merchant: merchantFromTitle(title) || cleanMerchant(body.replace(/(외\s*\d+\s*건)?\s*상품이.*$/, ''), issuer),
+        issuer,
+        cardHint: null,
+        method: issuer && PAY_ISSUERS.has(issuer) ? 'pay' : null,
+        installment: 1,
+        likelyExcluded: false,
+        needsAmount: true,
+      };
+    }
+    return { kind: 'ignore', reason: '금액을 찾지 못했어요' };
+  }
   if (amountHit.amount > 1_000_000_000) return { kind: 'ignore', reason: '금액이 너무 커요' };
 
   // 머리말: 제목 + 본문의 금액 앞부분. 발급사는 여기서만 찾습니다.

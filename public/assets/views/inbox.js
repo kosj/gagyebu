@@ -49,7 +49,7 @@ export async function renderInbox(root, ctx) {
               ? h(
                   'div',
                   { style: { display: 'flex', gap: '8px' } },
-                  h('button', { class: 'btn small', type: 'button', onclick: () => ctx.openTx(null, { text, inbox_id: it.id }) }, '기록하기'),
+                  h('button', { class: 'btn small', type: 'button', onclick: () => ctx.openTx(null, { text: it.text, title: it.title, inbox_id: it.id }) }, (it.note || '').startsWith('금액이 없는') ? '금액 넣고 기록' : '기록하기'),
                   it.status === 'unparsed'
                     ? h('button', {
                         class: 'btn small ghost',
