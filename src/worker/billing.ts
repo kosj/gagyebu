@@ -129,3 +129,24 @@ export function cardStatus(txs: Transaction[], card: Card, today: string): CardS
   base.following = make(addMonths(np.y, np.m, 1));
   return base;
 }
+
+/** 새로 생기는 카드의 기본 결제일 (대부분 카드가 10일 결제) */
+export const DEFAULT_PAY_DAY = 10;
+
+/**
+ * 카드사별로 이용기간이 '전월 1일 ~ 전월 말일'이 되는 결제일.
+ * 결제일 10일이면 신한·KB국민·우리·NH농협·롯데는 전전월 27일 ~ 전월 26일,
+ * 하나는 전전월 28일 ~, 삼성·현대는 전전월 29일 ~ 이 됩니다.
+ */
+const ALIGNED_DAY: Record<string, number> = {
+  신한: 14, KB국민: 14, 우리: 14, NH농협: 14, 롯데: 14, BC: 14, IBK기업: 14, 씨티: 14,
+  하나: 13, 삼성: 12, 현대: 12,
+};
+
+export function suggestCycle(issuer: string | null, payDay: number): { cycle_start_day: number; cycle_start_offset: number } {
+  const aligned = (issuer && ALIGNED_DAY[issuer]) || 14;
+  const start = payDay - aligned + 1;
+  if (start === 1) return { cycle_start_day: 1, cycle_start_offset: 1 };
+  if (start > 1) return { cycle_start_day: start, cycle_start_offset: 1 };
+  return { cycle_start_day: start + 30, cycle_start_offset: 2 };
+}

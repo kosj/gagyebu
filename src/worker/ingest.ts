@@ -4,6 +4,7 @@ import type { Account, Card, D1Database, Transaction } from './types.ts';
 import { parseNotification, type NotificationInput, type Parsed } from './parser.ts';
 import { classify, type UserRule } from './categories.ts';
 import { addDays, todayKst } from './time.ts';
+import { DEFAULT_PAY_DAY, suggestCycle } from './billing.ts';
 import { sha256 } from './auth.ts';
 
 const TEXT_KEYS = [
@@ -123,11 +124,12 @@ async function findOrCreateCard(db: D1Database, p: Parsed): Promise<number | nul
     }
   }
   const name = `${p.issuer}${p.method === 'debit' ? '체크' : '카드'}${p.cardHint ? ` ${p.cardHint}` : ''}`;
+  const cyc = suggestCycle(p.issuer, DEFAULT_PAY_DAY);
   const res = await db
     .prepare(
-      'INSERT INTO cards (name, issuer, last4, kind, pay_day, cycle_start_day, cycle_start_offset, color, auto_created) VALUES (?, ?, ?, ?, 14, 1, 1, ?, 1)',
+      'INSERT INTO cards (name, issuer, last4, kind, pay_day, cycle_start_day, cycle_start_offset, color, auto_created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)',
     )
-    .bind(name, p.issuer, p.cardHint, p.method, issuerColor(p.issuer))
+    .bind(name, p.issuer, p.cardHint, p.method, DEFAULT_PAY_DAY, cyc.cycle_start_day, cyc.cycle_start_offset, issuerColor(p.issuer))
     .run();
   return Number(res.meta.last_row_id);
 }

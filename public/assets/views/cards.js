@@ -33,6 +33,14 @@ export function cycleText(card) {
   return `${pm}월 ${Math.min(card.pay_day, lastDay(py, pm))}일 결제 → ${sm}월 ${sd}일 ~ ${em}월 ${ed}일 이용분`;
 }
 
+// 카드사별로 이용기간이 '전월 1일 ~ 말일'이 되는 결제일 (서버 billing.ts 와 같은 표)
+const ALIGNED_DAY = { 신한: 14, KB국민: 14, 우리: 14, NH농협: 14, 롯데: 14, BC: 14, IBK기업: 14, 씨티: 14, 하나: 13, 삼성: 12, 현대: 12 };
+function suggestCycle(issuer, payDay) {
+  const start = payDay - (ALIGNED_DAY[issuer] || 14) + 1;
+  if (start >= 1) return { cycle_start_day: start, cycle_start_offset: 1 };
+  return { cycle_start_day: start + 30, cycle_start_offset: 2 };
+}
+
 function daySelect(value, onChange, label) {
   return h(
     'select',
@@ -44,7 +52,7 @@ function daySelect(value, onChange, label) {
 function openCardSheet(card, onDone) {
   const f = card
     ? { ...card }
-    : { name: '', kind: 'credit', issuer: '신한', last4: '', pay_day: 14, cycle_start_day: 1, cycle_start_offset: 1, color: COLORS[0], monthly_target: null };
+    : { name: '', kind: 'credit', issuer: '신한', last4: '', pay_day: 10, ...suggestCycle('신한', 10), color: COLORS[0], monthly_target: null };
   sheet(card ? '카드 설정' : '카드 추가', (close) => {
     const preview = h('div', { class: 'code', style: { marginBottom: '14px' } });
     const syncPreview = () => (preview.textContent = f.kind === 'credit' ? cycleText(f) : '체크카드는 결제 즉시 통장에서 빠져나가요.');
@@ -54,13 +62,13 @@ function openCardSheet(card, onDone) {
       if (f.kind !== 'credit') return creditBox.replaceChildren(preview);
       creditBox.replaceChildren(
         h('div', { class: 'row' },
-          h('label', { class: 'field' }, h('span', null, '결제일'), daySelect(f.pay_day, (v) => { f.pay_day = v; syncPreview(); }, '결제일')),
+          h('label', { class: 'field' }, h('span', null, '결제일'), daySelect(f.pay_day, (v) => { f.pay_day = v; Object.assign(f, suggestCycle(f.issuer, v)); drawCredit(); }, '결제일')),
           h('label', { class: 'field' }, h('span', null, '이용기간 시작 달'),
             h('select', { class: 'input', onchange: (e) => { f.cycle_start_offset = Number(e.target.value); syncPreview(); } },
               h('option', { value: 1, selected: f.cycle_start_offset === 1 }, '결제 전월'),
               h('option', { value: 2, selected: f.cycle_start_offset === 2 }, '결제 전전월')))),
         h('label', { class: 'field' }, h('span', null, '이용기간 시작일'), daySelect(f.cycle_start_day, (v) => { f.cycle_start_day = v; syncPreview(); }, '이용기간 시작일'),
-          h('span', { class: 'hint' }, '카드사 앱의 "결제일별 이용기간" 표를 보고 맞춰 주세요. 결제일 14일이면 보통 전월 1일부터예요.')),
+          h('span', { class: 'hint' }, '결제일을 고르면 카드사 표에 맞춰 자동으로 채워져요. 다르면 카드사 앱의 "결제일별 이용기간"을 보고 고쳐 주세요.')),
         preview,
       );
     };
@@ -109,7 +117,7 @@ function openCardSheet(card, onDone) {
       h('div', { class: 'field' }, kindSeg),
       h('div', { class: 'row' },
         h('label', { class: 'field' }, h('span', null, '카드사'),
-          h('select', { class: 'input', onchange: (e) => (f.issuer = e.target.value) }, ISSUERS.map((i) => h('option', { value: i, selected: (f.issuer ?? '기타') === i }, i)))),
+          h('select', { class: 'input', onchange: (e) => { f.issuer = e.target.value; if (!card) { Object.assign(f, suggestCycle(f.issuer, f.pay_day)); drawCredit(); } } }, ISSUERS.map((i) => h('option', { value: i, selected: (f.issuer ?? '기타') === i }, i)))),
         h('label', { class: 'field' }, h('span', null, '알림 속 카드번호'), h('input', { class: 'input', value: f.last4 ?? '', maxlength: 8, placeholder: '1234', oninput: (e) => (f.last4 = e.target.value.trim()) }))),
       creditBox,
       h('label', { class: 'field' }, h('span', null, '전월 실적 목표 (선택)'), h('input', { class: 'input', inputmode: 'numeric', value: f.monthly_target ?? '', placeholder: '예) 300000', oninput: (e) => (f.monthly_target = Number(e.target.value.replace(/[^\d]/g, '')) || null) })),

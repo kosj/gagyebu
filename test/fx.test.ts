@@ -66,3 +66,14 @@ test('환율로 바꿔 지출로 기록하고 메모를 남긴다', async () => 
   const r2 = await ingestOne(db, { ...LOTTE, text: LOTTE.text.replace('1,518', '627').replace('16:34', '16:44') }, NOW + 600_000);
   assert.equal(r2.status, 'parsed');
 });
+
+import { suggestCycle } from '../src/worker/billing.ts';
+test('카드사별 10일 결제 이용기간', () => {
+  assert.deepEqual(suggestCycle('롯데', 10), { cycle_start_day: 27, cycle_start_offset: 2 });
+  assert.deepEqual(suggestCycle('신한', 10), { cycle_start_day: 27, cycle_start_offset: 2 });
+  assert.deepEqual(suggestCycle('하나', 10), { cycle_start_day: 28, cycle_start_offset: 2 });
+  assert.deepEqual(suggestCycle('삼성', 10), { cycle_start_day: 29, cycle_start_offset: 2 });
+  assert.deepEqual(suggestCycle('현대', 10), { cycle_start_day: 29, cycle_start_offset: 2 });
+  assert.deepEqual(suggestCycle('신한', 14), { cycle_start_day: 1, cycle_start_offset: 1 });
+  assert.deepEqual(suggestCycle('신한', 24), { cycle_start_day: 11, cycle_start_offset: 1 });
+});
