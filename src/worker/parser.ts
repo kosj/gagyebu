@@ -29,6 +29,10 @@ export interface Parsed {
   likelyExcluded: boolean;
   /** 결제 완료 알림인데 금액이 없음 (예: 네이버페이 현장결제). amount 는 0 */
   needsAmount?: boolean;
+  /** 알림에 함께 온 통장 잔액 (은행 입출금, 체크카드) */
+  balance?: number | null;
+  /** 알림 속 계좌번호 끝자리 */
+  accountHint?: string | null;
 }
 
 export interface ParseFailure {
@@ -355,6 +359,9 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
     }
   }
 
+  // 통장 잔액: 은행 입출금·체크카드 알림에만 (신용카드의 '누적'은 잔액이 아님)
+  const balance = method === 'account' || method === 'debit' ? findBalance(s) : null;
+
   return {
     kind,
     amount: amountHit.amount,
@@ -366,5 +373,24 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
     method,
     installment: method === 'credit' ? installment : 1,
     likelyExcluded,
+    balance,
+    accountHint: balance !== null ? findAccountHint(s) : null,
   };
+}
+
+/** "잔액 5,123,000" / "잔고:1,234원" / "이용가능잔액 …" */
+export function findBalance(s: string): number | null {
+  const m = /(?:잔액|잔고)\s*[:：]?\s*(-?)\s*([\d,]{1,15})\s*원?/.exec(s);
+  if (!m) return null;
+  const n = toInt(m[2]);
+  if (!Number.isFinite(n)) return null;
+  return m[1] === '-' ? -n : n;
+}
+
+/** "110-***-123456" → "3456", "123456**789" → "789" */
+export function findAccountHint(s: string): string | null {
+  const m = /(?<![\d,])(\d{2,6}[-*]*\*+[-*\d]*\d{2,6})(?![\d,])/.exec(s);
+  if (!m) return null;
+  const digits = /(\d+)$/.exec(m[1]);
+  return digits ? digits[1].slice(-4) : null;
 }

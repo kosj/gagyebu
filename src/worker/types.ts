@@ -54,6 +54,19 @@ export interface Transaction {
   origin: string;
   inbox_id: number | null;
   created_at?: string;
+  account_id?: number | null;
+  balance_after?: number | null;
+}
+
+export interface Account {
+  id: number;
+  name: string;
+  issuer: string | null;
+  hint: string | null;
+  balance: number;
+  balance_at: string | null;
+  include: number;
+  auto_created: number;
 }
 
 export interface Card {

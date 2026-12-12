@@ -1,6 +1,6 @@
 // 가계부 API (Cloudflare Workers)
 
-import type { Card, D1Database, Env, ExecutionContext, FixedItem, Transaction } from './types.ts';
+import type { Account, Card, D1Database, Env, ExecutionContext, FixedItem, Transaction } from './types.ts';
 import {
   checkPassword,
   clientIp,
@@ -19,12 +19,13 @@ import {
   tooManyAttempts,
 } from './auth.ts';
 import { CATEGORIES, classify, isValidCategory } from './categories.ts';
-import { computeSummary } from './analytics.ts';
+import { computeSummary, resolvePayday } from './analytics.ts';
+import { computeTax } from './tax.ts';
 import { ingestOne, issuerColor, loadRules, readPayload } from './ingest.ts';
 import { parseNotification } from './parser.ts';
 import { ensureSchema } from './schema.ts';
 import { describeOrganize, organizeFixed } from './fixed-auto.ts';
-import { addMonths, daysInMonth, isValidDate, isValidTime, parseMonth, splitDate, todayKst, ymd } from './time.ts';
+import { addMonths, daysInMonth, isValidDate, isValidTime, parseMonth, splitDate, timeKst, todayKst, ymd } from './time.ts';
 
 interface Ctx {
   req: Request;
@@ -195,7 +196,11 @@ route('GET', '/api/summary', async ({ env, url }) => {
     getSetting(db, 'monthly_budget'),
     db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE status = 'unparsed'").first<{ n: number }>(),
   ]);
-  const dismissed = await db.prepare('SELECT keyword FROM fixed_dismissed').all<{ keyword: string }>();
+  const [dismissed, accounts, payday] = await Promise.all([
+    db.prepare('SELECT keyword FROM fixed_dismissed').all<{ keyword: string }>(),
+    db.prepare('SELECT * FROM accounts ORDER BY id').all<Account>(),
+    getSetting(db, 'payday'),
+  ]);
   return json(
     computeSummary({
       month,
@@ -206,6 +211,8 @@ route('GET', '/api/summary', async ({ env, url }) => {
       budget: budget ? Number(budget) : null,
       inboxPending: pending?.n ?? 0,
       dismissed: dismissed.results.map((d) => d.keyword),
+      accounts: accounts.results,
+      payday: payday ? Number(payday) : null,
     }),
   );
 });
@@ -531,6 +538,86 @@ route('POST', '/api/fixed/dismiss', async ({ env, req }) => {
   return json({ ok: true });
 });
 
+// ---------- 통장 ----------
+
+async function readAccount(c: Ctx, existing?: Account) {
+  const b = await body(c.req);
+  const name = b.name !== undefined ? str(b.name, 40) : existing?.name;
+  if (!name) throw new HttpError(400, '통장 이름을 적어 주세요.');
+  const balanceChanged = b.balance !== undefined && (!existing || Number(b.balance) !== existing.balance);
+  return {
+    name,
+    issuer: b.issuer !== undefined ? str(b.issuer, 20) || null : existing?.issuer ?? null,
+    hint: b.hint !== undefined ? str(b.hint, 8) || null : existing?.hint ?? null,
+    balance: b.balance !== undefined ? int(b.balance, '잔고', -10_000_000_000, 100_000_000_000) : existing?.balance ?? 0,
+    balance_at: balanceChanged ? `${todayKst()} ${timeKst()}` : existing?.balance_at ?? `${todayKst()} ${timeKst()}`,
+    include: b.include !== undefined ? flag(b.include) : existing?.include ?? 1,
+  };
+}
+
+route('GET', '/api/accounts', async ({ env }) => {
+  const { results } = await env.DB.prepare('SELECT * FROM accounts ORDER BY id').all<Account>();
+  return json({ items: results });
+});
+
+route('POST', '/api/accounts', async (c) => {
+  const f = await readAccount(c);
+  const res = await c.env.DB.prepare('INSERT INTO accounts (name, issuer, hint, balance, balance_at, include) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(f.name, f.issuer, f.hint, f.balance, f.balance_at, f.include)
+    .run();
+  return json({ id: Number(res.meta.last_row_id) }, 201);
+});
+
+route('PATCH', '/api/accounts/:id', async (c) => {
+  const existing = await c.env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(Number(c.params.id)).first<Account>();
+  if (!existing) throw new HttpError(404, '통장을 찾지 못했어요.');
+  const f = await readAccount(c, existing);
+  await c.env.DB.prepare('UPDATE accounts SET name = ?, issuer = ?, hint = ?, balance = ?, balance_at = ?, include = ?, auto_created = 0 WHERE id = ?')
+    .bind(f.name, f.issuer, f.hint, f.balance, f.balance_at, f.include, existing.id)
+    .run();
+  return json({ ok: true });
+});
+
+route('DELETE', '/api/accounts/:id', async ({ env, params }) => {
+  await env.DB.batch([
+    env.DB.prepare('UPDATE transactions SET account_id = NULL WHERE account_id = ?').bind(Number(params.id)),
+    env.DB.prepare('DELETE FROM accounts WHERE id = ?').bind(Number(params.id)),
+  ]);
+  return json({ ok: true });
+});
+
+// ---------- 연말정산 대비 ----------
+
+route('GET', '/api/tax', async ({ env, url }) => {
+  const year = Number(url.searchParams.get('year')) || Number(todayKst().slice(0, 4));
+  const [txs, salary, priorCredit, priorDebit] = await Promise.all([
+    env.DB.prepare('SELECT * FROM transactions WHERE date >= ? AND date <= ?').bind(`${year}-01-01`, `${year}-12-31`).all<Transaction>(),
+    getSetting(env.DB, 'annual_salary'),
+    getSetting(env.DB, `tax_${year}_prior_credit`),
+    getSetting(env.DB, `tax_${year}_prior_debit`),
+  ]);
+  return json(
+    computeTax({
+      year,
+      txs: txs.results,
+      salary: salary ? Number(salary) : null,
+      priorCredit: Number(priorCredit ?? 0),
+      priorDebit: Number(priorDebit ?? 0),
+    }),
+  );
+});
+
+route('PATCH', '/api/tax', async ({ env, req }) => {
+  const b = await body(req);
+  const year = int(b.year, '연도', 2000, 2100);
+  for (const [key, field] of [['prior_credit', 'priorCredit'], ['prior_debit', 'priorDebit']] as const) {
+    if (b[field] === undefined) continue;
+    const v = b[field] === null || b[field] === '' ? null : String(int(b[field], '사용액', 0, 100_000_000_000));
+    await setSetting(env.DB, `tax_${year}_${key}`, v);
+  }
+  return json({ ok: true });
+});
+
 // ---------- 설정 ----------
 
 async function ingestToken(db: D1Database): Promise<string> {
@@ -544,9 +631,18 @@ async function ingestToken(db: D1Database): Promise<string> {
 
 route('GET', '/api/settings', async ({ env, url }) => {
   const token = await ingestToken(env.DB);
-  const budget = await getSetting(env.DB, 'monthly_budget');
+  const [budget, payday, salary, fixed] = await Promise.all([
+    getSetting(env.DB, 'monthly_budget'),
+    getSetting(env.DB, 'payday'),
+    getSetting(env.DB, 'annual_salary'),
+    env.DB.prepare('SELECT * FROM fixed_items').all<FixedItem>(),
+  ]);
+  const autoPayday = resolvePayday(null, fixed.results);
   return json({
     budget: budget ? Number(budget) : null,
+    payday: payday ? Number(payday) : null,
+    autoPayday: autoPayday?.day ?? null,
+    salary: salary ? Number(salary) : null,
     ingestToken: token,
     hookUrl: `${url.origin}/hook/${token}`,
     ingestUrl: `${url.origin}/api/ingest`,
@@ -558,6 +654,14 @@ route('PATCH', '/api/settings', async ({ env, req }) => {
   if (b.budget !== undefined) {
     const v = b.budget === null || b.budget === '' ? null : String(int(b.budget, '예산', 0, 10_000_000_000));
     await setSetting(env.DB, 'monthly_budget', v);
+  }
+  if (b.payday !== undefined) {
+    const v = b.payday === null || b.payday === '' ? null : String(int(b.payday, '월급날', 1, 31));
+    await setSetting(env.DB, 'payday', v);
+  }
+  if (b.salary !== undefined) {
+    const v = b.salary === null || b.salary === '' ? null : String(int(b.salary, '총급여', 0, 100_000_000_000));
+    await setSetting(env.DB, 'annual_salary', v);
   }
   return json({ ok: true });
 });

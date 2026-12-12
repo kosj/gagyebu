@@ -142,3 +142,17 @@ test('네이버페이 현장결제처럼 금액 없는 결제 알림은 가맹�
   assert.equal(r.issuer, '네이버페이');
   assert.equal(classify(r.merchant, 'expense'), '카페·간식');
 });
+
+test('은행·체크카드 알림의 잔액과 계좌 끝자리를 읽는다', () => {
+  const a = parseNotification({ text: '[KB]12/11 09:00\n123456**789\n홍길동\n입금\n3,000,000\n잔액5,123,000' }, NOW) as Parsed;
+  assert.equal(a.balance, 5123000);
+  assert.equal(a.accountHint, '789');
+  const b = parseNotification({ text: '신한12/10 09:00\n110-***-123456\n입금 3,200,000\n잔액 5,123,000\n 급여' }, NOW) as Parsed;
+  assert.equal(b.balance, 5123000);
+  assert.equal(b.accountHint, '3456');
+  const c = parseNotification({ text: 'NH농협카드 승인 홍*동 5,500원 체크 12/11 10:22 메가커피 잔액 1,234,000원' }, NOW) as Parsed;
+  assert.equal(c.balance, 1234000);
+  // 신용카드의 누적 금액은 잔액이 아님
+  const d = parseNotification({ text: '신한카드(1234)승인 홍*동 12,500원(일시불)12/11 13:24 스타벅스 누적1,234,567원' }, NOW) as Parsed;
+  assert.equal(d.balance, null);
+});

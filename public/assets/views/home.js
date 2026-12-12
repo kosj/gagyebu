@@ -46,6 +46,13 @@ function receiptRows(s) {
     );
   }
   if (s.forecast) rows.push(h('div', { class: 'r-row' }, h('span', { class: 'k' }, '월말 예상 지출'), h('span', { class: 'v' }, num(s.forecast))));
+  if (s.isCurrent && s.cycle) {
+    rows.push(h('div', { class: 'r-row' }, h('span', { class: 'k' }, `월급(${s.cycle.payday}일) 뒤 쓴 돈`), h('span', { class: 'v' }, num(s.cycle.spent))));
+    rows.push(h('div', { class: 'r-row' }, h('span', { class: 'k' }, '다음 월급까지'), h('span', { class: 'v' }, `${s.cycle.daysLeft}일 (${shortDate(s.cycle.next)})`)));
+  }
+  if (s.isCurrent && s.money) {
+    rows.push(h('div', { class: 'r-row' }, h('span', { class: 'k' }, '하루 쓸 수 있는 돈'), h('span', { class: 'v' }, h('b', null, num(s.money.perDay)))));
+  }
   if (s.fixed.total) rows.push(h('div', { class: 'r-row' }, h('span', { class: 'k' }, '고정지출 (낸 것/전체)'), h('span', { class: 'v' }, `${num(s.fixed.paid)} / ${num(s.fixed.total)}`)));
   return rows;
 }
@@ -111,6 +118,46 @@ function buildReceipt(s, ctx, { fromTotal = 0, freshIds } = {}) {
     h('div', { class: 'r-foot' }, s.isCurrent ? '결제 알림을 받으면 자동으로 찍혀요' : `${monthLabel(s.month)} 마감`),
   );
   return { receipt, totalEl };
+}
+
+// ---------- 통장과 쓸 수 있는 돈 ----------
+
+function moneySection(s) {
+  const head = h('div', { class: 'section-head' }, h('h2', null, '통장'), h('a', { class: 'more', href: '#cards' }, '통장 관리'));
+  if (!s.accounts.length) {
+    return h(
+      'section',
+      { class: 'section' },
+      head,
+      h('div', { class: 'panel' }, h('div', { class: 'empty' }, h('strong', null, '아직 등록된 통장이 없어요'), '은행 입출금 알림이 오면 함께 온 잔액으로 통장이 자동으로 생겨요. 카드·고정 메뉴에서 직접 추가해도 돼요.')),
+    );
+  }
+  const m = s.money;
+  const line = (k, v, opts = {}) =>
+    h('div', { class: 'item-row', style: { gridTemplateColumns: '1fr auto', padding: '10px 0' } }, h('span', { class: opts.muted ? 'muted' : '' }, k), h('span', { class: 'amount', style: { fontWeight: opts.bold ? '700' : '500', color: opts.color || null } }, v));
+  const until = `~${shortDate(m.horizon)}`;
+  return h(
+    'section',
+    { class: 'section' },
+    head,
+    h(
+      'div',
+      { class: 'panel' },
+      s.accounts.map((a) =>
+        h(
+          'div',
+          { class: 'item-row', style: { gridTemplateColumns: '1fr auto', opacity: a.include ? '1' : '0.5' } },
+          h('div', null, h('div', { class: 'title' }, a.name), h('div', { class: 'sub' }, a.balanceAt ? `${a.balanceAt.slice(5, 10).replace('-', '/')} ${a.balanceAt.slice(11)} 기준` : '')),
+          h('div', { class: 'amount', style: { fontWeight: '700' } }, won(a.balance)),
+        ),
+      ),
+      line('잔고 합계', won(m.balanceTotal), { bold: true }),
+      line(`카드 결제 예정 (${until})`, `−${num(m.cardDueTotal)}원`, { muted: true }),
+      line(`고정지출 예정 (${until})`, `−${num(m.fixedDueTotal)}원`, { muted: true }),
+      line('실제로 쓸 수 있는 돈', won(m.available), { bold: true, color: m.available < 0 ? 'var(--seal-ink)' : null }),
+      line(`하루에 (${m.daysLeft}일)`, won(m.perDay), { bold: true }),
+    ),
+  );
 }
 
 // ---------- 카드 결제 예정 ----------
@@ -360,7 +407,7 @@ export async function renderHome(root, ctx) {
     const r = buildReceipt(s, ctx, { fromTotal, freshIds });
     totalEl = r.totalEl;
     slip.replaceChildren(r.receipt);
-    below.replaceChildren(cardsSection(s, ctx), increasesSection(s, animateSections), fixedSection(s, ctx, animateSections));
+    below.replaceChildren(moneySection(s), cardsSection(s, ctx), increasesSection(s, animateSections), fixedSection(s, ctx, animateSections));
     topbar.lastChild.replaceWith(inboxButton(s.inboxPending, ctx.navigate));
   }
 

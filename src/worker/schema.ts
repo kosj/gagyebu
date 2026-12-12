@@ -105,6 +105,24 @@ CREATE TABLE IF NOT EXISTS fixed_dismissed (
 );
 `,
   },
+  {
+    name: '0003_accounts_payday.sql',
+    sql: `
+CREATE TABLE IF NOT EXISTS accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  issuer TEXT,
+  hint TEXT,
+  balance INTEGER NOT NULL DEFAULT 0,
+  balance_at TEXT,
+  include INTEGER NOT NULL DEFAULT 1,
+  auto_created INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+ALTER TABLE transactions ADD COLUMN account_id INTEGER;
+ALTER TABLE transactions ADD COLUMN balance_after INTEGER;
+`,
+  },
 ];
 
 const MIGRATIONS_TABLE =

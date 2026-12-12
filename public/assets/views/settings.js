@@ -123,6 +123,40 @@ export async function renderSettings(root, ctx) {
     ),
   );
 
+  // ---------- 월급날·총급여 ----------
+  const paySel = h(
+    'select',
+    { class: 'input', 'aria-label': '월급날' },
+    h('option', { value: '' }, s.autoPayday ? `자동 (고정수입 '급여': 매달 ${s.autoPayday}일)` : '자동 (급여가 고정수입으로 잡히면 그 날짜)'),
+    Array.from({ length: 31 }, (_, i) => h('option', { value: i + 1, selected: s.payday === i + 1 }, `매달 ${i + 1}일`)),
+  );
+  const salaryInput = h('input', { class: 'input', inputmode: 'numeric', placeholder: '예) 48,000,000', value: s.salary ? num(s.salary) : '', 'aria-label': '연 총급여 (원)' });
+  salaryInput.addEventListener('input', () => {
+    const d = salaryInput.value.replace(/[^\d]/g, '');
+    salaryInput.value = d ? num(Number(d)) : '';
+  });
+  root.append(
+    section(
+      '월급날과 총급여',
+      '홈의 "다음 월급까지", 분석의 연말정산 계산에 써요',
+      h(
+        'form',
+        {
+          class: 'panel pad',
+          onsubmit: async (e) => {
+            e.preventDefault();
+            const sal = salaryInput.value.replace(/[^\d]/g, '');
+            await api('/api/settings', { method: 'PATCH', body: { payday: paySel.value ? Number(paySel.value) : null, salary: sal ? Number(sal) : null } });
+            toast('저장했어요');
+          },
+        },
+        h('label', { class: 'field' }, h('span', null, '월급날'), paySel),
+        h('label', { class: 'field' }, h('span', null, '올해 총급여 (세전 연봉, 선택)'), salaryInput, h('span', { class: 'hint' }, '연말정산 카드 공제 문턱(총급여의 25%)을 계산할 때만 써요.')),
+        h('button', { class: 'btn', type: 'submit' }, '저장'),
+      ),
+    ),
+  );
+
   // ---------- 비밀번호 ----------
   const cur = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', required: true });
   const next = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', minlength: 8, required: true });

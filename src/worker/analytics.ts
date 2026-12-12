@@ -1,9 +1,9 @@
 // 소비 분석: 월 합계, 지난달 대비, 카테고리·가맹점 증감, 패턴, 고정지출, 카드 결제 예정
 
-import type { Card, FixedItem, Transaction } from './types.ts';
+import type { Account, Card, FixedItem, Transaction } from './types.ts';
 import { EXCLUDED_CATEGORIES, emojiOf } from './categories.ts';
 import { cardStatus, type CardStatus } from './billing.ts';
-import { addMonths, daysInMonth, diffDays, monthKey, splitDate, weekdayOf, ymd, type YM } from './time.ts';
+import { addDays as addDaysStr, addMonths, daysInMonth, diffDays, monthKey, splitDate, weekdayOf, ymd, type YM } from './time.ts';
 
 export interface SummaryInput {
   month: YM;
@@ -15,6 +15,31 @@ export interface SummaryInput {
   inboxPending: number;
   /** 사용자가 '고정지출 아님'으로 지운 가맹점 */
   dismissed?: string[];
+  accounts?: Account[];
+  /** 설정에서 정한 월급날 (없으면 고정수입 '급여'의 날짜를 씁니다) */
+  payday?: number | null;
+}
+
+/** 월급날 결정: 설정값 > 고정수입(급여 카테고리) 중 가장 큰 항목의 날짜 */
+export function resolvePayday(setting: number | null | undefined, fixed: FixedItem[]): { day: number; source: 'setting' | 'fixed' } | null {
+  if (setting && setting >= 1 && setting <= 31) return { day: setting, source: 'setting' };
+  const salary = fixed
+    .filter((f) => f.active && f.type === 'income' && f.category === '급여')
+    .sort((a, b) => b.amount - a.amount)[0];
+  return salary ? { day: salary.day, source: 'fixed' } : null;
+}
+
+/** 오늘이 속한 월급 주기: [지난 월급날, 다음 월급날) */
+export function payCycle(today: string, payday: number): { start: string; next: string } {
+  const { y, m } = splitDate(today);
+  const at = (yy: number, mm: number) => ymd(yy, mm, Math.min(payday, daysInMonth(yy, mm)));
+  const thisPay = at(y, m);
+  if (today >= thisPay) {
+    const n = addMonths(y, m, 1);
+    return { start: thisPay, next: at(n.y, n.m) };
+  }
+  const p = addMonths(y, m, -1);
+  return { start: at(p.y, p.m), next: thisPay };
 }
 
 const HOUR_BUCKETS = [
@@ -366,6 +391,74 @@ export function computeSummary(input: SummaryInput) {
     insights.push({ tone: 'info', text: `이번 달 지출 중 고정지출이 ${Math.round((fixedSpent / expense) * 100)}%예요.` });
   }
 
+  // 월급날 기준 주기와 '실제로 쓸 수 있는 돈'
+  const pay = resolvePayday(input.payday, fixed);
+  const cycleInfo = pay ? payCycle(today, pay.day) : null;
+  const horizon = cycleInfo?.next ?? addDaysStr(today, 30);
+  const daysLeft = Math.max(1, diffDays(horizon, today));
+  let cycle = null;
+  if (cycleInfo && pay) {
+    const inCycle = valid.filter((t) => t.date >= cycleInfo.start && t.date <= today);
+    const spent = inCycle.filter((t) => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
+    const earned = inCycle.filter((t) => t.type === 'income').reduce((a, t) => a + t.amount, 0);
+    const cycleDays = diffDays(cycleInfo.next, cycleInfo.start);
+    const elapsed = diffDays(today, cycleInfo.start) + 1;
+    cycle = {
+      payday: pay.day,
+      source: pay.source,
+      start: cycleInfo.start,
+      next: cycleInfo.next,
+      daysLeft: diffDays(cycleInfo.next, today),
+      elapsed,
+      cycleDays,
+      spent,
+      earned,
+      dailyAvg: Math.round(spent / Math.max(1, elapsed)),
+    };
+  }
+  const accounts = (input.accounts ?? []).map((a) => ({
+    id: a.id, name: a.name, issuer: a.issuer, hint: a.hint, balance: a.balance, balanceAt: a.balance_at, include: !!a.include,
+  }));
+  let money = null;
+  if (accounts.length) {
+    const balanceTotal = accounts.filter((a) => a.include).reduce((x, a) => x + a.balance, 0);
+    const cardDue: Array<{ name: string; payDate: string; amount: number }> = [];
+    for (const c of cardItems) {
+      for (const b of [c.next, c.following]) {
+        if (b && b.amount > 0 && b.payDate >= today && b.payDate <= horizon) cardDue.push({ name: c.name, payDate: b.payDate, amount: b.amount });
+      }
+    }
+    // 다음 월급날 전에 나갈 고정지출 (이번 달에 이미 낸 건 제외)
+    const thisMonthKey = today.slice(0, 7);
+    const paidThisMonth = (f: FixedItem) => txs.some((t) => t.date.slice(0, 7) === thisMonthKey && matchesFixed(t, f));
+    const fixedDue: Array<{ name: string; dueDate: string; amount: number }> = [];
+    const tp = splitDate(today);
+    for (const f of fixed) {
+      if (!f.active || f.type !== 'expense') continue;
+      for (let i = 0; i <= 1; i++) {
+        const ym = addMonths(tp.y, tp.m, i);
+        const due = ymd(ym.y, ym.m, Math.min(f.day, daysInMonth(ym.y, ym.m)));
+        if (due < today || due > horizon) continue;
+        if (i === 0 && paidThisMonth(f)) continue;
+        fixedDue.push({ name: f.name, dueDate: due, amount: f.amount });
+      }
+    }
+    const cardDueTotal = cardDue.reduce((x, c) => x + c.amount, 0);
+    const fixedDueTotal = fixedDue.reduce((x, f) => x + f.amount, 0);
+    const available = balanceTotal - cardDueTotal - fixedDueTotal;
+    money = {
+      balanceTotal,
+      cardDue,
+      cardDueTotal,
+      fixedDue: fixedDue.sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
+      fixedDueTotal,
+      available,
+      horizon,
+      daysLeft,
+      perDay: Math.max(0, Math.floor(available / daysLeft)),
+    };
+  }
+
   const recent = monthAll
     .slice()
     .sort((a, b) => (b.date + (b.time ?? '')).localeCompare(a.date + (a.time ?? '')) || b.id - a.id)
@@ -402,6 +495,9 @@ export function computeSummary(input: SummaryInput) {
     insights: insights.slice(0, 4),
     inboxPending: input.inboxPending,
     recent,
+    cycle,
+    accounts,
+    money,
   };
 }
 

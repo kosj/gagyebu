@@ -178,12 +178,85 @@ function openFixedSheet(item, onDone) {
 
 let organizedThisSession = false;
 
+function openAccountSheet(acc, onDone) {
+  const f = acc ? { ...acc } : { name: '', balance: '', hint: '', include: 1 };
+  sheet(acc ? '통장 고치기' : '통장 추가', (close) => {
+    const bal = h('input', {
+      class: 'amount-input', inputmode: 'numeric', 'aria-label': '잔고 (원)', placeholder: '0',
+      value: f.balance !== '' && f.balance !== null ? num(f.balance) : '',
+      oninput: (e) => {
+        const neg = e.target.value.trim().startsWith('-');
+        const d = e.target.value.replace(/[^\d]/g, '');
+        f.balance = d ? (neg ? -Number(d) : Number(d)) : '';
+        e.target.value = d ? `${neg ? '-' : ''}${num(Number(d))}` : neg ? '-' : '';
+      },
+    });
+    const save = async (e) => {
+      e.preventDefault();
+      try {
+        const body = { name: f.name, balance: f.balance || 0, hint: f.hint, include: !!f.include };
+        if (acc) await api(`/api/accounts/${acc.id}`, { method: 'PATCH', body });
+        else await api('/api/accounts', { method: 'POST', body });
+        toast('통장을 저장했어요');
+        close(true);
+        onDone();
+      } catch (ex) {
+        toast(ex.message);
+      }
+    };
+    const del = async () => {
+      const ok = await confirmSheet('통장을 지울까요?', `${f.name} 잔고 정보가 사라져요. 기록된 입출금은 그대로예요.`, { okText: '지우기', danger: true });
+      if (!ok) return;
+      await api(`/api/accounts/${acc.id}`, { method: 'DELETE' });
+      close(true);
+      onDone();
+    };
+    return h(
+      'form',
+      { onsubmit: save },
+      h('label', { class: 'field' }, h('span', null, '이름'), h('input', { class: 'input', value: f.name, required: true, maxlength: 40, placeholder: '예) 신한은행 월급통장', oninput: (e) => (f.name = e.target.value) })),
+      h('label', { class: 'field' }, h('span', null, '지금 잔고 (원)'), bal, h('span', { class: 'hint' }, '은행 알림이 오면 함께 온 잔액으로 자동으로 바뀌어요.')),
+      h('label', { class: 'field' }, h('span', null, '알림 속 계좌번호 끝자리 (선택)'), h('input', { class: 'input', value: f.hint ?? '', maxlength: 8, placeholder: '예) 3456', oninput: (e) => (f.hint = e.target.value.trim()) }),
+        h('span', { class: 'hint' }, '같은 은행 통장이 여러 개면 넣어 주세요. 알림의 110-***-123456 같은 번호 끝자리예요.')),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!f.include, onchange: (e) => (f.include = e.target.checked ? 1 : 0) }), '쓸 수 있는 돈 계산에 넣기 (적금·비상금 통장은 끄세요)'),
+      h('div', { class: 'actions' }, acc ? h('button', { class: 'btn ghost', type: 'button', onclick: del }, '지우기') : null, h('button', { class: 'btn', type: 'submit' }, '저장')),
+    );
+  });
+}
+
 export async function renderCards(root, ctx) {
   setTitle('카드·고정지출');
-  const [cards, fixed, summary] = await Promise.all([loadCards(), api('/api/fixed'), api(`/api/summary?month=${currentMonth()}`)]);
+  const [cards, fixed, summary, accounts] = await Promise.all([
+    loadCards(),
+    api('/api/fixed'),
+    api(`/api/summary?month=${currentMonth()}`),
+    api('/api/accounts'),
+  ]);
   const statusById = new Map(summary.cards.items.map((c) => [c.id, c]));
 
-  root.append(h('div', { class: 'topbar' }, h('h1', null, '카드·고정지출')));
+  root.append(h('div', { class: 'topbar' }, h('h1', null, '카드·통장·고정지출')));
+
+  // 통장
+  const accRows = accounts.items.map((a) =>
+    h(
+      'button',
+      { class: 'item-row', type: 'button', onclick: () => openAccountSheet(a, () => ctx.refresh()), style: { opacity: a.include ? '1' : '0.5' } },
+      h('span', { class: 'emoji-dot', 'aria-hidden': 'true' }, '🏦'),
+      h('span', null,
+        h('span', { class: 'title', style: { display: 'block' } }, a.name, a.auto_created ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, '자동') : null),
+        h('span', { class: 'sub', style: { display: 'block' } }, a.balance_at ? `${a.balance_at.slice(5, 10).replace('-', '/')} ${a.balance_at.slice(11)} 기준${a.hint ? `  끝자리 ${a.hint}` : ''}` : '')),
+      h('span', { class: 'amount', style: { fontWeight: '700' } }, won(a.balance)),
+    ),
+  );
+  root.append(
+    h(
+      'section',
+      { class: 'section' },
+      h('div', { class: 'section-head' }, h('h2', null, '통장'), h('span', { class: 'sub' }, '은행 알림의 잔액으로 자동 갱신'),
+        h('button', { class: 'more', type: 'button', onclick: () => openAccountSheet(null, () => ctx.refresh()) }, '+ 추가')),
+      h('div', { class: 'panel' }, accRows.length ? accRows : h('div', { class: 'empty' }, h('strong', null, '통장이 없어요'), '은행 입출금 알림이 오면 자동으로 생겨요. 지금 잔고를 직접 넣어 시작해도 돼요.')),
+    ),
+  );
 
   // 카드
   const cardRows = cards.map((c) => {

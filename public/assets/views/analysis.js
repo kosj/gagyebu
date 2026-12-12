@@ -65,7 +65,10 @@ function categoryBars(s, ctx) {
 
 export async function renderAnalysis(root, ctx) {
   setTitle('분석');
-  const s = await api(`/api/summary?month=${state.month}`);
+  const [s, tax] = await Promise.all([
+    api(`/api/summary?month=${state.month}`),
+    api(`/api/tax?year=${state.month.slice(0, 4)}`).catch(() => null),
+  ]);
   const ink = css('--ink');
   const muted = css('--ink-3');
   const seal = css('--seal');
@@ -201,4 +204,77 @@ export async function renderAnalysis(root, ctx) {
       ),
     );
   }
+
+  if (tax) root.append(taxSection(tax, ctx));
+}
+
+function taxSection(t, ctx) {
+  const rows = t.buckets.map((b) =>
+    h(
+      'div',
+      { class: 'item-row', style: { gridTemplateColumns: '1fr auto', opacity: b.key === 'excluded' ? '0.6' : '1' } },
+      h('div', null, h('div', { class: 'title' }, b.label), h('div', { class: 'sub' }, `공제율 ${b.rate}  ${b.count}건`)),
+      h('div', { class: 'amount', style: { fontWeight: '700' } }, won(b.amount)),
+    ),
+  );
+  const e = t.estimate;
+  let summary;
+  if (e) {
+    const pct = Math.min(100, (e.usage / e.threshold) * 100);
+    const fill = h('span', { style: { width: `${pct}%`, background: e.remainingToThreshold ? 'var(--ink)' : 'var(--income)' } });
+    requestAnimationFrame(() => growBars([fill]));
+    summary = h(
+      'div',
+      { class: 'panel pad', style: { marginBottom: '12px' } },
+      h('div', { class: 'small muted' }, `공제 대상 사용액 / 문턱(총급여의 25%)`),
+      h('div', { style: { fontSize: 'var(--step-2)', fontWeight: '700' }, class: 'amount' }, `${num(e.usage)} / ${num(e.threshold)}원`),
+      h('div', { class: 'split', style: { margin: '10px 0' }, role: 'img', 'aria-label': `문턱의 ${Math.round(pct)}%` }, fill),
+      h('div', { class: 'row', style: { alignItems: 'baseline' } },
+        h('div', { class: 'small muted' }, '대략의 소득공제액'),
+        h('div', { class: 'amount', style: { fontWeight: '700', textAlign: 'right' } }, won(e.deduction))),
+      h('p', { style: { margin: '10px 0 0' } }, e.advice),
+    );
+  } else {
+    summary = h(
+      'div',
+      { class: 'panel pad', style: { marginBottom: '12px' } },
+      h('p', { style: { margin: '0 0 10px' } }, '설정에 올해 총급여를 넣으면 공제 문턱(총급여의 25%)까지 얼마 남았는지와 대략의 공제액을 계산해요.'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => ctx.navigate('config') }, '총급여 넣으러 가기'),
+    );
+  }
+  const pc = h('input', { class: 'input', inputmode: 'numeric', value: t.priorCredit ? num(t.priorCredit) : '', placeholder: '0', 'aria-label': '기록 전 신용카드 사용액' });
+  const pd = h('input', { class: 'input', inputmode: 'numeric', value: t.priorDebit ? num(t.priorDebit) : '', placeholder: '0', 'aria-label': '기록 전 체크카드·현금영수증 사용액' });
+  for (const el of [pc, pd]) el.addEventListener('input', () => { const d = el.value.replace(/[^\d]/g, ''); el.value = d ? num(Number(d)) : ''; });
+  const prior = h(
+    'details',
+    { class: 'guide', open: !t.priorCredit && !t.priorDebit && t.firstDate && t.firstDate > `${t.year}-01-31` ? true : null },
+    h('summary', null, '가계부 쓰기 전에 쓴 금액 넣기'),
+    h('p', { class: 'small muted' }, `가계부에는 ${t.firstDate ? `${Number(t.firstDate.slice(5, 7))}월 ${Number(t.firstDate.slice(8, 10))}일` : '처음 기록'}부터의 결제만 있어요. 그 전 사용액은 홈택스 → 연말정산 미리보기(또는 카드사 앱의 소득공제 조회)에서 확인해 넣어 주세요.`),
+    h('div', { class: 'row' },
+      h('label', { class: 'field' }, h('span', null, '신용카드'), pc),
+      h('label', { class: 'field' }, h('span', null, '체크카드·현금영수증'), pd)),
+    h('button', {
+      class: 'btn small', type: 'button',
+      onclick: async () => {
+        const v = (el) => Number(el.value.replace(/[^\d]/g, '')) || 0;
+        await api('/api/tax', { method: 'PATCH', body: { year: t.year, priorCredit: v(pc), priorDebit: v(pd) } });
+        toast('반영했어요');
+        ctx.refresh();
+      },
+    }, '반영하기'),
+  );
+  return h(
+    'section',
+    { class: 'section' },
+    h('div', { class: 'section-head' }, h('h2', null, `${t.year}년 연말정산 대비`), h('span', { class: 'sub' }, '결제수단별 사용액')),
+    summary,
+    h('div', { class: 'panel' }, rows),
+    t.marketCandidates.length
+      ? h('div', { class: 'suggest', style: { gridTemplateColumns: '1fr' } },
+          h('div', { style: { fontWeight: '600' } }, '전통시장으로 보이는 곳'),
+          h('div', { class: 'small muted' }, `${t.marketCandidates.slice(0, 4).map((m) => `${m.merchant} ${num(m.amount)}원`).join(', ')}. 시장 안 프랜차이즈는 전통시장 공제(40%)가 안 될 수 있어 계산에는 넣지 않았어요.`))
+      : null,
+    h('div', { class: 'panel pad', style: { marginTop: '12px', boxShadow: 'none', background: 'transparent', padding: '0 2px' } }, prior),
+    h('p', { class: 'small muted' }, '간편결제는 연결된 수단을 알 수 없어 신용카드로 계산하고, 현금·계좌이체는 현금영수증을 받았는지 몰라 빼고 계산해요. 자녀 수에 따른 추가 한도 등은 반영하지 않은 대략적인 값이니, 정확한 금액은 홈택스 연말정산 미리보기에서 확인하세요.'),
+  );
 }

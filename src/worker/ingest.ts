@@ -1,6 +1,6 @@
 // 휴대폰 알림 수신: 어떤 포워더 앱이 보내든 최대한 받아들이도록 느슨하게 읽습니다.
 
-import type { Card, D1Database, Transaction } from './types.ts';
+import type { Account, Card, D1Database, Transaction } from './types.ts';
 import { parseNotification, type NotificationInput, type Parsed } from './parser.ts';
 import { classify, type UserRule } from './categories.ts';
 import { addDays } from './time.ts';
@@ -156,6 +156,36 @@ export function sameMerchant(a: string, b: string): boolean {
   return false;
 }
 
+function accountName(issuer: string): string {
+  return /(은행|뱅크|금고|신협|수협|우체국)$/.test(issuer) ? issuer : `${issuer}은행`;
+}
+
+/** 알림의 잔액으로 통장 잔고를 갱신합니다 (더 최근 알림일 때만). 갱신한 계좌 id를 돌려줍니다. */
+export async function updateAccountBalance(db: D1Database, p: Parsed): Promise<number | null> {
+  if (p.balance === null || p.balance === undefined || !p.issuer) return null;
+  const { results } = await db.prepare('SELECT * FROM accounts WHERE issuer = ?').bind(p.issuer).all<Account>();
+  let acc =
+    (p.accountHint ? results.find((a) => a.hint && a.hint === p.accountHint) : undefined) ??
+    results.find((a) => !a.hint) ??
+    (!p.accountHint ? results[0] : undefined);
+  const stamp = `${p.date} ${p.time ?? '00:00'}`;
+  if (!acc) {
+    const res = await db
+      .prepare('INSERT INTO accounts (name, issuer, hint, balance, balance_at, auto_created) VALUES (?, ?, ?, ?, ?, 1)')
+      .bind(accountName(p.issuer), p.issuer, p.accountHint ?? null, p.balance, stamp)
+      .run();
+    return Number(res.meta.last_row_id);
+  }
+  if (!acc.hint && p.accountHint) {
+    await db.prepare('UPDATE accounts SET hint = ? WHERE id = ?').bind(p.accountHint, acc.id).run();
+    acc = { ...acc, hint: p.accountHint };
+  }
+  if (!acc.balance_at || stamp >= acc.balance_at) {
+    await db.prepare('UPDATE accounts SET balance = ?, balance_at = ? WHERE id = ?').bind(p.balance, stamp, acc.id).run();
+  }
+  return acc.id;
+}
+
 function minutes(t: string | null): number | null {
   if (!t) return null;
   return Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
@@ -272,6 +302,12 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
     return pm === null || tm === null || Math.abs(pm - tm) <= 3;
   });
   if (dup) {
+    const accId = await updateAccountBalance(db, p);
+    if (accId) {
+      await db.prepare('UPDATE transactions SET account_id = COALESCE(account_id, ?), balance_after = COALESCE(balance_after, ?) WHERE id = ?')
+        .bind(accId, p.balance ?? null, dup.id)
+        .run();
+    }
     const id = await addInbox(db, input, hash, 'duplicate', dup.id, '같은 결제가 이미 기록돼 있어요');
     return { status: 'duplicate', inboxId: id, reason: '같은 결제가 이미 기록돼 있어요' };
   }
@@ -288,7 +324,11 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
     .run();
   const txId = Number(res.meta.last_row_id);
   const inboxId = await addInbox(db, input, hash, 'parsed', txId, null);
-  await db.prepare('UPDATE transactions SET inbox_id = ? WHERE id = ?').bind(inboxId, txId).run();
+  const accountId = await updateAccountBalance(db, p);
+  await db
+    .prepare('UPDATE transactions SET inbox_id = ?, account_id = ?, balance_after = ? WHERE id = ?')
+    .bind(inboxId, accountId, accountId ? p.balance ?? null : null, txId)
+    .run();
   if (type === 'expense' && p.time) {
     // 먼저 들어온 '금액 없는 결제 알림'(네이버페이 등)이 이 결제라면 알림함에서 정리합니다.
     const { results: waiting } = await db

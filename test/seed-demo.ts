@@ -21,6 +21,11 @@ export async function seedDemo(db: D1Database) {
   await run("INSERT INTO cards (name, issuer, last4, kind, pay_day, cycle_start_day, cycle_start_offset, color) VALUES ('현대카드 M', '현대', '5678', 'credit', 25, 12, 1, '#26282c')");
   await run("INSERT INTO cards (name, issuer, kind, color) VALUES ('KB국민 체크', 'KB국민', 'debit', '#6b5a45')");
   await run("INSERT INTO settings (key, value) VALUES ('monthly_budget', '2000000')");
+  await run("INSERT INTO settings (key, value) VALUES ('annual_salary', '48000000')");
+  const stamp = `${todayKst()} 09:00`;
+  await run("INSERT INTO accounts (name, issuer, hint, balance, balance_at, auto_created) VALUES ('신한은행', '신한', '3456', 2840000, ?, 1)", stamp);
+  await run("INSERT INTO accounts (name, issuer, balance, balance_at) VALUES ('카카오뱅크', '카카오뱅크', 1158000, ?)", stamp);
+  await run("INSERT INTO accounts (name, issuer, balance, balance_at, include) VALUES ('비상금 통장', '토스뱅크', 3000000, ?, 0)", stamp);
   const fixed: Array<[string, string, number, number, string, string]> = [
     ['보험료', 'expense', 89000, 10, '금융·보험', '삼성화재'],
     ['휴대폰 요금', 'expense', 69000, 21, '주거·통신', 'SKT'],
