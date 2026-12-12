@@ -3,7 +3,7 @@
 import type { Account, Card, D1Database, Transaction } from './types.ts';
 import { parseNotification, type NotificationInput, type Parsed } from './parser.ts';
 import { classify, type UserRule } from './categories.ts';
-import { addDays } from './time.ts';
+import { addDays, todayKst } from './time.ts';
 import { sha256 } from './auth.ts';
 
 const TEXT_KEYS = [
@@ -227,6 +227,49 @@ export async function loadRules(db: D1Database): Promise<UserRule[]> {
   return results;
 }
 
+const FX_TTL_MS = 6 * 3_600_000;
+
+export interface FxRate {
+  rate: number;
+  /** 'YYYY-MM-DD' 환율 기준일 */
+  date: string;
+}
+
+/** 외화 1단위의 원화 값. 6시간 캐시, 가져오지 못하면 마지막 값을 씁니다. */
+export async function fxRate(db: D1Database, currency: string, nowMs: number = Date.now(), fetcher: typeof fetch = fetch): Promise<FxRate | null> {
+  const key = `fx_${currency}`;
+  const row = await db.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first<{ value: string }>();
+  let cached: (FxRate & { at: number }) | null = null;
+  try {
+    cached = row ? JSON.parse(row.value) : null;
+  } catch {
+    cached = null;
+  }
+  if (cached && nowMs - cached.at < FX_TTL_MS) return { rate: cached.rate, date: cached.date };
+  try {
+    const res = await fetcher(`https://open.er-api.com/v6/latest/${currency}`, { headers: { accept: 'application/json' } });
+    if (!res.ok) throw new Error(String(res.status));
+    const j = (await res.json()) as { result?: string; rates?: Record<string, number>; time_last_update_unix?: number };
+    const rate = j.rates?.KRW;
+    if (j.result !== 'success' || !rate || !(rate > 0)) throw new Error('no KRW');
+    const date = j.time_last_update_unix ? todayKst(j.time_last_update_unix * 1000) : todayKst(nowMs);
+    await db
+      .prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .bind(key, JSON.stringify({ rate, date, at: nowMs }))
+      .run();
+    return { rate, date };
+  } catch {
+    return cached ? { rate: cached.rate, date: cached.date } : null;
+  }
+}
+
+export function fxMemo(currency: string, amount: number, fx: FxRate): string {
+  const per = currency === 'JPY' || currency === 'VND' || currency === 'IDR' ? 100 : 1;
+  const amt = amount.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  const rate = (fx.rate * per).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  return `${currency} ${amt} × ${per === 100 ? '100' : '1'}${currency === 'JPY' ? '엔' : ''}당 ${rate}원 (${Number(fx.date.slice(5, 7))}/${Number(fx.date.slice(8, 10))} 환율, 카드 수수료 제외)`;
+}
+
 export async function ingestOne(db: D1Database, input: NotificationInput, nowMs: number = Date.now()): Promise<IngestResult> {
   const hash = await sha256(`${input.app ?? ''}|${input.title ?? ''}|${input.text}`.replace(/\s+/g, ' ').trim());
   const sameText = await db
@@ -263,6 +306,19 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
     }
     const id = await addInbox(db, input, hash, 'unparsed', null, `${NO_AMOUNT_NOTE} (${p.merchant || '가맹점 모름'})`);
     return { status: 'unparsed', inboxId: id, reason: NO_AMOUNT_NOTE };
+  }
+  let memo: string | null = null;
+  if (p.kind !== 'ignore' && p.foreign) {
+    if (p.amount === 0) {
+      const fx = await fxRate(db, p.foreign.currency, nowMs);
+      if (!fx) {
+        const note = `해외 결제(${p.foreign.currency} ${p.foreign.amount.toLocaleString('en-US')})인데 환율을 가져오지 못했어요. 눌러서 원화 금액을 넣어 주세요`;
+        const id = await addInbox(db, input, hash, 'unparsed', null, note);
+        return { status: 'unparsed', inboxId: id, reason: note };
+      }
+      p.amount = Math.round(p.foreign.amount * fx.rate);
+      memo = fxMemo(p.foreign.currency, p.foreign.amount, fx);
+    } else memo = `${p.foreign.currency} ${p.foreign.amount.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
   }
   if (p.kind === 'ignore') {
     const status = p.reason.includes('금액') ? 'unparsed' : 'ignored';
@@ -317,10 +373,10 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
   const category = p.likelyExcluded ? '카드대금' : classify(p.merchant, type, rules);
   const res = await db
     .prepare(
-      `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, issuer, installment, origin)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'notification')`,
+      `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, issuer, installment, memo, origin)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'notification')`,
     )
-    .bind(type, p.amount, p.date, p.time, p.merchant, category, p.method, cardId, p.issuer, p.installment)
+    .bind(type, p.amount, p.date, p.time, p.merchant, category, p.method, cardId, p.issuer, p.installment, memo)
     .run();
   const txId = Number(res.meta.last_row_id);
   const inboxId = await addInbox(db, input, hash, 'parsed', txId, null);

@@ -33,6 +33,8 @@ export interface Parsed {
   balance?: number | null;
   /** 알림 속 계좌번호 끝자리 */
   accountHint?: string | null;
+  /** 해외 결제: 외화 금액. 원화 금액이 알림에 없으면 amount 는 0 이고 환율로 바꿔 넣습니다. */
+  foreign?: { currency: string; amount: number } | null;
 }
 
 export interface ParseFailure {
@@ -93,12 +95,37 @@ const PAY_ISSUERS = new Set(['카카오페이', '네이버페이', '토스페이
 const BANK_ONLY = new Set(['카카오뱅크', '토스뱅크', '케이뱅크', 'SC제일', '우체국', '새마을금고', '신협', '수협']);
 
 const IGNORE_RE =
-  /(결제\s*예정|청구\s*(금액|예정|서)|명세서|결제일\s*안내|\(광고\)|광고|이벤트|당첨|혜택\s*안내|쿠폰|인증번호|비밀번호|본인\s*확인|로그인|한도\s*(상향|변경|안내)|연체|미납|출금\s*예정|입금\s*예정|자동이체\s*(신청|등록|해지))/;
+  /(결제\s*예정|청구\s*(금액|예정|서)|명세서|결제일\s*안내|\(광고\)|광고|이벤트|당첨|혜택\s*안내|쿠폰|인증번호|비밀번호|본인\s*확인|로그인|한도\s*(상향|변경|안내)|포인트\s*뽑기|적립\s*되었|적립됐|연체|미납|출금\s*예정|입금\s*예정|자동이체\s*(신청|등록|해지))/;
 const CANCEL_RE = /(승인\s*취소|취소\s*승인|결제\s*취소|매출\s*취소|취소\s*완료|\b취소\b|취소\s)/;
 const INCOME_RE = /(입금|받았|받은\s*돈|송금\s*받|급여|환급|캐시백\s*지급|이자\s*지급)/;
 const EXPENSE_RE = /(승인|결제|사용|출금|이체|송금|인출|자동납부|지불|구매)/;
 const CARD_RE = /(카드|승인|일시불|할부|체크|\d{1,2}\s*개월)/;
-const SKIP_AMOUNT_BEFORE = /(누적|잔액|잔고|한도|포인트|적립|가능|합계|총)\s*[:：]?\s*$/;
+const SKIP_AMOUNT_BEFORE = /(누적|잔액|잔고|한도|포인트|적립|가능|합계|총)(금액|액)?\s*[:：]?\s*$/;
+const FX_CODES = 'USD|JPY|EUR|CNY|CNH|GBP|HKD|TWD|THB|VND|SGD|AUD|CAD|PHP|CHF|NZD|MYR|IDR|MXN|AED';
+const FX_RE = new RegExp(`(?<![A-Z])(${FX_CODES})\\s*([\\d,]+(?:\\.\\d{1,2})?)(?![\\d])`);
+const FX_SUFFIX: [RegExp, string][] = [
+  [/(?<![\d,.])([\d,]+(?:\.\d{1,2})?)\s*(달러|불)(?![가-힣])/, 'USD'],
+  [/(?<![\d,.])([\d,]+)\s*엔(?![가-힣])/, 'JPY'],
+  [/(?<![\d,.])([\d,]+(?:\.\d{1,2})?)\s*유로/, 'EUR'],
+  [/(?<![\d,.])([\d,]+(?:\.\d{1,2})?)\s*위안/, 'CNY'],
+];
+
+/** "JPY 1,518 해외승인", "USD 12.50", "15.99달러" */
+export function findForeign(s: string): { currency: string; amount: number; index: number } | null {
+  const m = FX_RE.exec(s);
+  if (m) {
+    const amount = Number(m[2].replace(/,/g, ''));
+    if (amount > 0) return { currency: m[1] === 'CNH' ? 'CNY' : m[1], amount, index: m.index };
+  }
+  for (const [re, cur] of FX_SUFFIX) {
+    const x = re.exec(s);
+    if (x) {
+      const amount = Number(x[1].replace(/,/g, ''));
+      if (amount > 0) return { currency: cur, amount, index: x.index };
+    }
+  }
+  return null;
+}
 
 const PAID_NO_AMOUNT_RE = /(결제(가)?\s*(되었|됐|완료)|구매(가)?\s*(되었|완료)|주문(이)?\s*완료)/;
 
@@ -115,6 +142,7 @@ function normalize(s: string): string {
   return s
     .replace(/\[?Web\s*발신\]?/gi, ' ')
     .replace(/\[?국외\s*발신\]?/g, ' ')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, '')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/ /g, ' ')
     .replace(/\s+/g, ' ')
@@ -131,7 +159,7 @@ interface AmountHit {
   end: number;
 }
 
-function findAmount(s: string): AmountHit | null {
+function findWonAmount(s: string): AmountHit | null {
   const withWon = /([\d][\d,]{0,14})\s*원/g;
   let m: RegExpExecArray | null;
   while ((m = withWon.exec(s))) {
@@ -140,6 +168,13 @@ function findAmount(s: string): AmountHit | null {
     const amount = toInt(m[1]);
     if (amount > 0) return { amount, index: m.index, end: m.index + m[0].length };
   }
+  return null;
+}
+
+function findAmount(s: string): AmountHit | null {
+  const won = findWonAmount(s);
+  if (won) return won;
+  let m: RegExpExecArray | null;
   // 은행 알림은 '입금 3,000,000'처럼 '원'이 없을 때가 많습니다.
   const afterKeyword = /(입금|출금|이체|송금|인출|결제|승인)\s*[:：]?\s*([\d]{1,3}(?:,\d{3})+|\d{2,9})(?![\d/:.])/g;
   while ((m = afterKeyword.exec(s))) {
@@ -245,7 +280,11 @@ const NOISE_WORDS =
 
 function cleanMerchant(x: string, issuer: string | null): string {
   let s = x;
-  s = s.replace(/(누적|잔액|잔고|사용가능|가능한도|잔여한도|한도)\s*[:：]?\s*-?[\d,]+\s*원?/g, ' ');
+  s = s.replace(/(누적|잔액|잔고|사용가능|가능한도|잔여한도|한도)(금액|액)?\s*[:：]?\s*-?[\d,]+\s*원?/g, ' ');
+  s = s.replace(new RegExp(`(?<![A-Z])(${FX_CODES})\\s*[\\d,]+(\\.\\d{1,2})?`, 'g'), ' ');
+  s = s.replace(/[\d,]+(\.\d{1,2})?\s*(달러|불|엔|유로|위안)(?![가-힣])/g, ' ');
+  // "고*종 트립투로카(6*2*)": 이름 + 카드 상품명 + 카드번호
+  s = s.replace(/[가-힣]\*[가-힣]\s*\S+\s*\([\d*]{4}\)/g, ' ');
   s = s.replace(/-?[\d][\d,]*\s*원/g, ' ');
   s = s.replace(/(?<![\d])[\d]{1,3}(?:,\d{3})+(?![\d])/g, ' ');
   s = s.replace(/(→|->|⇒)\s*내?\s*[^\s]*(통장|계좌)[^\s]*/g, ' ');
@@ -283,7 +322,12 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
   }
   if (!hasTxWord) return { kind: 'ignore', reason: '결제·입금 관련 단어가 없어요' };
 
-  const amountHit = findAmount(s);
+  // 해외 결제: 외화 금액이 있으면 원화 금액('원'이 붙은 것)만 믿고, 없으면 환율로 바꾸도록 0으로 둡니다.
+  const fx = findForeign(s);
+  let amountHit: AmountHit | null;
+  if (fx) {
+    amountHit = findWonAmount(s) ?? { amount: 0, index: fx.index, end: fx.index };
+  } else amountHit = findAmount(s);
   if (!amountHit) {
     // 네이버페이 현장결제처럼 "결제되었습니다"만 오고 금액이 없는 알림: 가맹점·시각만 살려 둡니다.
     if (PAID_NO_AMOUNT_RE.test(k) && !CANCEL_RE.test(k)) {
@@ -344,6 +388,9 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
     merchant = cleanMerchant(before, issuer);
   }
   if (!merchant && body && title) merchant = cleanMerchant(body, issuer);
+  // "명륜진사갈비신림점에서 62,800원 결제되었습니다" (네이버페이 등)
+  const at = /^(.{2,40}?)에서\s*[\d,]+\s*원\s*(결제|사용|구매)/.exec(body);
+  if (at) merchant = cleanMerchant(at[1], issuer) || merchant;
 
   const cardHint = method === 'credit' || method === 'debit' ? findCardHint(s) : null;
 
@@ -375,6 +422,7 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
     likelyExcluded,
     balance,
     accountHint: balance !== null ? findAccountHint(s) : null,
+    foreign: fx ? { currency: fx.currency, amount: fx.amount } : null,
   };
 }
 
