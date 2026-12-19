@@ -48,3 +48,18 @@ test('딸 지출: 월 합계, 엔화 합계, 통장 남은 기간', () => {
   const ov = memberOverview('2026-12', txs);
   assert.deepEqual(ov.map((o) => [o.name, o.total]), [['딸', r.total], ['본인', 9167]]);
 });
+
+import { ingestOne } from '../src/worker/ingest.ts';
+import { createD1, migrate } from './d1-shim.ts';
+
+test('가맹점별로 기억한 사람: ElevenLabs는 롯데카드(딸)여도 공용으로', async () => {
+  const db = createD1();
+  migrate(db);
+  await db.prepare("INSERT INTO cards (name, issuer, last4, kind, pay_day, cycle_start_day, cycle_start_offset, owner) VALUES ('롯데카드 6*2*', '롯데', '6*2*', 'credit', 10, 27, 2, '딸')").run();
+  await db.prepare("INSERT INTO owner_rules (keyword, owner) VALUES ('ELEVEN LABS', '-')").run();
+  const now = Date.parse('2027-01-15T13:30:00Z');
+  await ingestOne(db, { app: 'com.kakao.talk', title: '롯데카드', text: 'ELEVEN LABS INC.        \nKRW 9,167 해외승인\n고*종 트립투로카(6*2*)\n일시불, 01/15 22:29\n누적금액 30,233원' }, now);
+  await ingestOne(db, { app: 'com.kakao.talk', title: '롯데카드', text: 'AMAZON CO JP\nKRW 5,000 해외승인\n고*종 트립투로카(6*2*)\n일시불, 01/15 22:40\n누적금액 35,233원' }, now);
+  const rows = await db.prepare('SELECT t.merchant, t.owner, c.owner AS card_owner FROM transactions t LEFT JOIN cards c ON c.id = t.card_id ORDER BY t.id').all<any>();
+  assert.deepEqual(rows.results.map((r: any) => [r.merchant, ownerOf(r)]), [['ELEVEN LABS INC.', null], ['AMAZON CO JP', '딸']]);
+});

@@ -229,6 +229,15 @@ async function addInbox(
   return Number(res.meta.last_row_id);
 }
 
+/** 가맹점별로 기억한 '누구 지출' (가장 긴 키워드 우선, 대소문자 무시) */
+export async function ownerForMerchant(db: D1Database, merchant: string): Promise<string | null> {
+  if (!merchant) return null;
+  const { results } = await db.prepare('SELECT keyword, owner FROM owner_rules').all<{ keyword: string; owner: string }>();
+  const m = merchant.toUpperCase();
+  const hit = results.filter((r) => r.keyword && m.includes(r.keyword.toUpperCase())).sort((a, b) => b.keyword.length - a.keyword.length)[0];
+  return hit?.owner ?? null;
+}
+
 export async function loadRules(db: D1Database): Promise<UserRule[]> {
   const { results } = await db.prepare('SELECT keyword, category FROM category_rules').all<UserRule>();
   return results;
@@ -387,10 +396,10 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
   const category = p.likelyExcluded ? '카드대금' : p.category ?? classify(p.merchant, type, rules);
   const res = await db
     .prepare(
-      `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, issuer, installment, memo, fx_currency, fx_amount, origin)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'notification')`,
+      `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, issuer, installment, memo, fx_currency, fx_amount, owner, origin)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'notification')`,
     )
-    .bind(type, p.amount, p.date, p.time, p.merchant, category, p.method, cardId, p.issuer, p.installment, memo, p.foreign?.currency ?? null, p.foreign?.amount ?? null)
+    .bind(type, p.amount, p.date, p.time, p.merchant, category, p.method, cardId, p.issuer, p.installment, memo, p.foreign?.currency ?? null, p.foreign?.amount ?? null, await ownerForMerchant(db, p.merchant))
     .run();
   const txId = Number(res.meta.last_row_id);
   const inboxId = await addInbox(db, input, hash, 'parsed', txId, null);

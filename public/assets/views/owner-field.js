@@ -56,6 +56,7 @@ export function ownerSelect(value, cardOwner, onChange) {
       h('option', { value: '__new', selected: typing }, '다른 이름 적기…'),
     );
     wrap.replaceChildren(
+      ...[
       h('span', null, '누구 지출'),
       sel,
       typing
@@ -72,6 +73,7 @@ export function ownerSelect(value, cardOwner, onChange) {
             },
           })
         : null,
+      ].filter(Boolean),
     );
   };
   draw();

@@ -139,6 +139,16 @@ ALTER TABLE transactions ADD COLUMN fx_currency TEXT;
 ALTER TABLE transactions ADD COLUMN fx_amount REAL;
 `,
   },
+  {
+    name: '0006_owner_rules.sql',
+    sql: `
+CREATE TABLE IF NOT EXISTS owner_rules (
+  keyword TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`,
+  },
 ];
 
 const MIGRATIONS_TABLE =

@@ -304,8 +304,23 @@ async function readTxInput(c: Ctx, existing?: Transaction) {
   return {
     fields: { type, amount, date, time, merchant, category, card_id, installment, memo, excluded, canceled, method, owner },
     applyToMerchant: b.applyToMerchant === true,
+    ownerToMerchant: b.ownerToMerchant === true,
     inboxId: b.inbox_id !== undefined && b.inbox_id !== null ? int(b.inbox_id, '알림', 1, Number.MAX_SAFE_INTEGER) : null,
   };
+}
+
+/** 가맹점별 '누구 지출' 기억: owner 가 null 이면(카드 따라) 규칙을 지웁니다. 같은 가맹점의 기존 기록도 바꿉니다. */
+async function saveOwnerRule(db: D1Database, merchant: string, owner: string | null) {
+  if (!merchant) return;
+  if (owner) {
+    await db
+      .prepare("INSERT INTO owner_rules (keyword, owner) VALUES (?, ?) ON CONFLICT(keyword) DO UPDATE SET owner = excluded.owner, created_at = datetime('now')")
+      .bind(merchant, owner)
+      .run();
+  } else {
+    await db.prepare('DELETE FROM owner_rules WHERE keyword = ?').bind(merchant).run();
+  }
+  await db.prepare("UPDATE transactions SET owner = ?, updated_at = datetime('now') WHERE merchant = ?").bind(owner, merchant).run();
 }
 
 async function saveRule(db: D1Database, merchant: string, category: string, type: string) {
@@ -323,7 +338,7 @@ async function saveRule(db: D1Database, merchant: string, category: string, type
 }
 
 route('POST', '/api/transactions', async (c) => {
-  const { fields: f, applyToMerchant, inboxId } = await readTxInput(c);
+  const { fields: f, applyToMerchant, ownerToMerchant, inboxId } = await readTxInput(c);
   const res = await c.env.DB.prepare(
     `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, installment, memo, excluded, canceled, owner, origin, inbox_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`,
@@ -337,6 +352,7 @@ route('POST', '/api/transactions', async (c) => {
       .run();
   }
   if (applyToMerchant) await saveRule(c.env.DB, f.merchant, f.category, f.type);
+  if (ownerToMerchant) await saveOwnerRule(c.env.DB, f.merchant, f.owner);
   const tx = await c.env.DB.prepare('SELECT * FROM transactions WHERE id = ?').bind(id).first<Transaction>();
   return json({ item: tx }, 201);
 });
@@ -349,7 +365,7 @@ async function loadTx(db: D1Database, id: string): Promise<Transaction> {
 
 route('PATCH', '/api/transactions/:id', async (c) => {
   const existing = await loadTx(c.env.DB, c.params.id);
-  const { fields: f, applyToMerchant } = await readTxInput(c, existing);
+  const { fields: f, applyToMerchant, ownerToMerchant } = await readTxInput(c, existing);
   await c.env.DB.prepare(
     `UPDATE transactions SET type = ?, amount = ?, date = ?, time = ?, merchant = ?, category = ?, method = ?, card_id = ?,
      installment = ?, memo = ?, excluded = ?, canceled = ?, owner = ?, updated_at = datetime('now') WHERE id = ?`,
@@ -357,6 +373,7 @@ route('PATCH', '/api/transactions/:id', async (c) => {
     .bind(f.type, f.amount, f.date, f.time, f.merchant, f.category, f.method, f.card_id, f.installment, f.memo, f.excluded, f.canceled, f.owner, existing.id)
     .run();
   if (applyToMerchant) await saveRule(c.env.DB, f.merchant, f.category, f.type);
+  if (ownerToMerchant) await saveOwnerRule(c.env.DB, f.merchant, f.owner);
   return json({ item: await loadTx(c.env.DB, c.params.id) });
 });
 

@@ -21,6 +21,7 @@ export function openTxSheet(tx, preset = null, { onSaved } = {}) {
     excluded: !!tx?.excluded,
     canceled: !!tx?.canceled,
     applyToMerchant: false,
+    ownerToMerchant: false,
     inbox_id: preset?.inbox_id ?? null,
     owner: tx?.owner ?? null,
   };
@@ -151,7 +152,23 @@ export function openTxSheet(tx, preset = null, { onSaved } = {}) {
         state.cards.map((c) => h('option', { value: c.id, selected: Number(f.card_id) === c.id }, `${c.name}${c.kind === 'debit' ? ' (체크)' : ''}`)),
       );
 
-      const owner = ownerSelect(f.owner, cardOwnerOf(f.card_id), (v) => (f.owner = v));
+      const originalOwner = f.owner ?? null;
+      const ownerRuleWrap = h('div');
+      const syncOwnerRule = () => {
+        if (!f.merchant || (f.owner ?? null) === originalOwner) {
+          ownerRuleWrap.replaceChildren();
+          f.ownerToMerchant = false;
+          return;
+        }
+        const who = !f.owner ? (cardOwnerOf(f.card_id) ? '카드 주인 따라' : '가족 공용') : f.owner === '-' ? '가족 공용' : f.owner;
+        ownerRuleWrap.replaceChildren(
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.ownerToMerchant, onchange: (e) => (f.ownerToMerchant = e.target.checked) }), `'${f.merchant}' 결제는 앞으로도 ${who}(으)로`),
+        );
+      };
+      const owner = ownerSelect(f.owner, cardOwnerOf(f.card_id), (v) => {
+        f.owner = v;
+        syncOwnerRule();
+      });
       const instWrap = h('div');
       const drawInstallment = () => {
         const card = state.cards.find((c) => c.id === Number(f.card_id));
@@ -210,6 +227,7 @@ export function openTxSheet(tx, preset = null, { onSaved } = {}) {
           applyToMerchant: f.applyToMerchant,
           inbox_id: f.inbox_id,
           owner: f.owner || null,
+          ownerToMerchant: f.ownerToMerchant,
         };
         if (!payload.category) delete payload.category;
         try {
@@ -263,6 +281,7 @@ export function openTxSheet(tx, preset = null, { onSaved } = {}) {
         h('label', { class: 'field' }, h('span', null, f.type === 'income' ? '받은 곳' : '결제 수단'), cardSelect),
         instWrap,
         owner.el,
+        ownerRuleWrap,
         h('label', { class: 'field' }, h('span', null, '메모'), h('input', { class: 'input', value: f.memo ?? '', maxlength: 200, oninput: (e) => (f.memo = e.target.value) })),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.excluded, onchange: (e) => (f.excluded = e.target.checked) }), '분석에서 빼기 (내 계좌끼리 옮긴 돈, 카드값 출금 등)'),
         editing ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.canceled, onchange: (e) => (f.canceled = e.target.checked) }), '승인 취소된 결제') : null,
