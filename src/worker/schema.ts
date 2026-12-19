@@ -129,6 +129,16 @@ ALTER TABLE transactions ADD COLUMN balance_after INTEGER;
 ALTER TABLE accounts ADD COLUMN currency TEXT NOT NULL DEFAULT 'KRW';
 `,
   },
+  {
+    name: '0005_owners.sql',
+    sql: `
+ALTER TABLE cards ADD COLUMN owner TEXT;
+ALTER TABLE accounts ADD COLUMN owner TEXT;
+ALTER TABLE transactions ADD COLUMN owner TEXT;
+ALTER TABLE transactions ADD COLUMN fx_currency TEXT;
+ALTER TABLE transactions ADD COLUMN fx_amount REAL;
+`,
+  },
 ];
 
 const MIGRATIONS_TABLE =

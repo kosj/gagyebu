@@ -7,6 +7,7 @@ export const state = {
   cards: [],
   lastId: 0,
   printed: false, // 첫 화면의 영수증 출력 연출은 한 번만
+  memberNames: [], // 카드·통장·기록에 정한 '쓰는 사람' 이름들
 };
 
 export async function loadCards() {

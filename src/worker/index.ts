@@ -25,7 +25,8 @@ import { fxRate, ingestOne, issuerColor, loadRules, readPayload } from './ingest
 import { parseNotification } from './parser.ts';
 import { ensureSchema } from './schema.ts';
 import { describeOrganize, organizeFixed } from './fixed-auto.ts';
-import { addMonths, daysInMonth, isValidDate, isValidTime, parseMonth, splitDate, timeKst, todayKst, ymd } from './time.ts';
+import { computeMember, memberOverview, type MemberTx } from './members.ts';
+import { addDays, addMonths, daysInMonth, isValidDate, isValidTime, parseMonth, splitDate, timeKst, todayKst, ymd } from './time.ts';
 
 interface Ctx {
   req: Request;
@@ -196,13 +197,15 @@ route('GET', '/api/summary', async ({ env, url }) => {
     getSetting(db, 'monthly_budget'),
     db.prepare("SELECT COUNT(*) AS n FROM inbox WHERE status = 'unparsed'").first<{ n: number }>(),
   ]);
-  const [dismissed, accounts, payday] = await Promise.all([
+  const [dismissed, accounts, payday, names, mtxs] = await Promise.all([
     db.prepare('SELECT keyword FROM fixed_dismissed').all<{ keyword: string }>(),
     db.prepare('SELECT * FROM accounts ORDER BY id').all<Account>(),
     getSetting(db, 'payday'),
+    memberNames(db),
+    memberTxs(db, ymd(month.y, month.m, 1), toDate),
   ]);
-  return json(
-    computeSummary({
+  return json({
+    ...computeSummary({
       month,
       today,
       txs: txs.results,
@@ -214,7 +217,9 @@ route('GET', '/api/summary', async ({ env, url }) => {
       accounts: await withKrw(db, accounts.results),
       payday: payday ? Number(payday) : null,
     }),
-  );
+    memberNames: names,
+    members: memberOverview(`${month.y}-${String(month.m).padStart(2, '0')}`, mtxs),
+  });
 });
 
 // ---------- 거래 ----------
@@ -291,12 +296,13 @@ async function readTxInput(c: Ctx, existing?: Transaction) {
   const excluded = b.excluded !== undefined ? flag(b.excluded) : existing?.excluded ?? 0;
   const canceled = b.canceled !== undefined ? flag(b.canceled) : existing?.canceled ?? 0;
   let method = b.method !== undefined ? str(b.method, 20) : existing?.method ?? null;
+  const owner = b.owner !== undefined ? str(b.owner, 20) || null : existing?.owner ?? null;
   if (card_id && (!method || method === 'cash' || method === 'account')) {
     const card = await c.env.DB.prepare('SELECT kind FROM cards WHERE id = ?').bind(card_id).first<{ kind: string }>();
     method = card?.kind ?? method;
   }
   return {
-    fields: { type, amount, date, time, merchant, category, card_id, installment, memo, excluded, canceled, method },
+    fields: { type, amount, date, time, merchant, category, card_id, installment, memo, excluded, canceled, method, owner },
     applyToMerchant: b.applyToMerchant === true,
     inboxId: b.inbox_id !== undefined && b.inbox_id !== null ? int(b.inbox_id, '알림', 1, Number.MAX_SAFE_INTEGER) : null,
   };
@@ -319,10 +325,10 @@ async function saveRule(db: D1Database, merchant: string, category: string, type
 route('POST', '/api/transactions', async (c) => {
   const { fields: f, applyToMerchant, inboxId } = await readTxInput(c);
   const res = await c.env.DB.prepare(
-    `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, installment, memo, excluded, canceled, origin, inbox_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`,
+    `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, installment, memo, excluded, canceled, owner, origin, inbox_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?)`,
   )
-    .bind(f.type, f.amount, f.date, f.time, f.merchant, f.category, f.method, f.card_id, f.installment, f.memo, f.excluded, f.canceled, inboxId)
+    .bind(f.type, f.amount, f.date, f.time, f.merchant, f.category, f.method, f.card_id, f.installment, f.memo, f.excluded, f.canceled, f.owner, inboxId)
     .run();
   const id = Number(res.meta.last_row_id);
   if (inboxId) {
@@ -346,9 +352,9 @@ route('PATCH', '/api/transactions/:id', async (c) => {
   const { fields: f, applyToMerchant } = await readTxInput(c, existing);
   await c.env.DB.prepare(
     `UPDATE transactions SET type = ?, amount = ?, date = ?, time = ?, merchant = ?, category = ?, method = ?, card_id = ?,
-     installment = ?, memo = ?, excluded = ?, canceled = ?, updated_at = datetime('now') WHERE id = ?`,
+     installment = ?, memo = ?, excluded = ?, canceled = ?, owner = ?, updated_at = datetime('now') WHERE id = ?`,
   )
-    .bind(f.type, f.amount, f.date, f.time, f.merchant, f.category, f.method, f.card_id, f.installment, f.memo, f.excluded, f.canceled, existing.id)
+    .bind(f.type, f.amount, f.date, f.time, f.merchant, f.category, f.method, f.card_id, f.installment, f.memo, f.excluded, f.canceled, f.owner, existing.id)
     .run();
   if (applyToMerchant) await saveRule(c.env.DB, f.merchant, f.category, f.type);
   return json({ item: await loadTx(c.env.DB, c.params.id) });
@@ -416,6 +422,7 @@ async function readCard(c: Ctx, existing?: Card) {
     cycle_start_day: b.cycle_start_day !== undefined ? int(b.cycle_start_day, '이용기간 시작일', 1, 31) : existing?.cycle_start_day ?? 1,
     cycle_start_offset: b.cycle_start_offset !== undefined ? int(b.cycle_start_offset, '이용기간 시작 월', 1, 2) : existing?.cycle_start_offset ?? 1,
     color: b.color !== undefined ? (/^#[0-9a-fA-F]{6}$/.test(String(b.color)) ? String(b.color) : null) : existing?.color ?? issuerColor(issuer),
+    owner: b.owner !== undefined ? str(b.owner, 20) || null : existing?.owner ?? null,
     monthly_target:
       b.monthly_target !== undefined
         ? b.monthly_target === null || b.monthly_target === ''
@@ -435,9 +442,9 @@ route('GET', '/api/cards', async ({ env }) => {
 route('POST', '/api/cards', async (c) => {
   const f = await readCard(c);
   const res = await c.env.DB.prepare(
-    'INSERT INTO cards (name, kind, issuer, last4, pay_day, cycle_start_day, cycle_start_offset, color, monthly_target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO cards (name, kind, issuer, last4, pay_day, cycle_start_day, cycle_start_offset, color, monthly_target, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   )
-    .bind(f.name, f.kind, f.issuer, f.last4, f.pay_day, f.cycle_start_day, f.cycle_start_offset, f.color, f.monthly_target)
+    .bind(f.name, f.kind, f.issuer, f.last4, f.pay_day, f.cycle_start_day, f.cycle_start_offset, f.color, f.monthly_target, f.owner)
     .run();
   return json({ id: Number(res.meta.last_row_id) }, 201);
 });
@@ -447,9 +454,9 @@ route('PATCH', '/api/cards/:id', async (c) => {
   if (!existing) throw new HttpError(404, '카드를 찾지 못했어요.');
   const f = await readCard(c, existing);
   await c.env.DB.prepare(
-    'UPDATE cards SET name = ?, kind = ?, issuer = ?, last4 = ?, pay_day = ?, cycle_start_day = ?, cycle_start_offset = ?, color = ?, monthly_target = ?, auto_created = 0 WHERE id = ?',
+    'UPDATE cards SET name = ?, kind = ?, issuer = ?, last4 = ?, pay_day = ?, cycle_start_day = ?, cycle_start_offset = ?, color = ?, monthly_target = ?, owner = ?, auto_created = 0 WHERE id = ?',
   )
-    .bind(f.name, f.kind, f.issuer, f.last4, f.pay_day, f.cycle_start_day, f.cycle_start_offset, f.color, f.monthly_target, existing.id)
+    .bind(f.name, f.kind, f.issuer, f.last4, f.pay_day, f.cycle_start_day, f.cycle_start_offset, f.color, f.monthly_target, f.owner, existing.id)
     .run();
   return json({ ok: true });
 });
@@ -583,6 +590,7 @@ async function readAccount(c: Ctx, existing?: Account) {
     balance,
     balance_at: balanceChanged ? `${todayKst()} ${timeKst()}` : existing?.balance_at ?? `${todayKst()} ${timeKst()}`,
     include: b.include !== undefined ? flag(b.include) : existing?.include ?? 1,
+    owner: b.owner !== undefined ? str(b.owner, 20) || null : existing?.owner ?? null,
   };
 }
 
@@ -593,8 +601,8 @@ route('GET', '/api/accounts', async ({ env }) => {
 
 route('POST', '/api/accounts', async (c) => {
   const f = await readAccount(c);
-  const res = await c.env.DB.prepare('INSERT INTO accounts (name, issuer, hint, balance, balance_at, include, currency) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(f.name, f.issuer, f.hint, f.balance, f.balance_at, f.include, f.currency)
+  const res = await c.env.DB.prepare('INSERT INTO accounts (name, issuer, hint, balance, balance_at, include, currency, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(f.name, f.issuer, f.hint, f.balance, f.balance_at, f.include, f.currency, f.owner)
     .run();
   return json({ id: Number(res.meta.last_row_id) }, 201);
 });
@@ -603,8 +611,8 @@ route('PATCH', '/api/accounts/:id', async (c) => {
   const existing = await c.env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(Number(c.params.id)).first<Account>();
   if (!existing) throw new HttpError(404, '통장을 찾지 못했어요.');
   const f = await readAccount(c, existing);
-  await c.env.DB.prepare('UPDATE accounts SET name = ?, issuer = ?, hint = ?, balance = ?, balance_at = ?, include = ?, currency = ?, auto_created = 0 WHERE id = ?')
-    .bind(f.name, f.issuer, f.hint, f.balance, f.balance_at, f.include, f.currency, existing.id)
+  await c.env.DB.prepare('UPDATE accounts SET name = ?, issuer = ?, hint = ?, balance = ?, balance_at = ?, include = ?, currency = ?, owner = ?, auto_created = 0 WHERE id = ?')
+    .bind(f.name, f.issuer, f.hint, f.balance, f.balance_at, f.include, f.currency, f.owner, existing.id)
     .run();
   return json({ ok: true });
 });
@@ -615,6 +623,54 @@ route('DELETE', '/api/accounts/:id', async ({ env, params }) => {
     env.DB.prepare('DELETE FROM accounts WHERE id = ?').bind(Number(params.id)),
   ]);
   return json({ ok: true });
+});
+
+// ---------- 쓰는 사람별 ----------
+
+async function memberNames(db: D1Database): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT owner AS name FROM cards WHERE owner IS NOT NULL AND owner != ''
+       UNION SELECT owner FROM accounts WHERE owner IS NOT NULL AND owner != ''
+       UNION SELECT owner FROM transactions WHERE owner IS NOT NULL AND owner NOT IN ('', '-')`,
+    )
+    .all<{ name: string }>();
+  return results.map((r) => r.name).sort((a, b) => a.localeCompare(b, 'ko'));
+}
+
+async function memberTxs(db: D1Database, from: string, to: string): Promise<MemberTx[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT t.*, c.owner AS card_owner, c.name AS card_name FROM transactions t LEFT JOIN cards c ON c.id = t.card_id
+       WHERE t.date >= ? AND t.date <= ?`,
+    )
+    .bind(from, to)
+    .all<MemberTx>();
+  return results;
+}
+
+route('GET', '/api/members', async ({ env, url }) => {
+  const { y, m } = parseMonth(url.searchParams.get('month'));
+  const month = `${y}-${String(m).padStart(2, '0')}`;
+  const [names, txs] = await Promise.all([memberNames(env.DB), memberTxs(env.DB, `${month}-01`, `${month}-31`)]);
+  return json({ names, month, overview: memberOverview(month, txs) });
+});
+
+route('GET', '/api/member', async ({ env, url }) => {
+  const name = (url.searchParams.get('name') ?? '').trim().slice(0, 20);
+  if (!name) throw new HttpError(400, '누구의 지출을 볼지 골라 주세요.');
+  const { y, m } = parseMonth(url.searchParams.get('month'));
+  const month = `${y}-${String(m).padStart(2, '0')}`;
+  const start = addMonths(y, m, -5);
+  const today = todayKst();
+  const from = `${start.y}-${String(start.m).padStart(2, '0')}-01`;
+  const recent = addDays(today, -29);
+  const [txs, accounts, names] = await Promise.all([
+    memberTxs(env.DB, from < recent ? from : recent, `${month}-31` > today ? `${month}-31` : today),
+    env.DB.prepare('SELECT * FROM accounts WHERE owner = ?').bind(name).all<Account>(),
+    memberNames(env.DB),
+  ]);
+  return json({ ...computeMember({ name, month, today, txs, accounts: await withKrw(env.DB, accounts.results) }), names });
 });
 
 // ---------- 연말정산 대비 ----------

@@ -26,7 +26,33 @@ export async function seedDemo(db: D1Database) {
   await run("INSERT INTO accounts (name, issuer, hint, balance, balance_at, auto_created) VALUES ('신한은행', '신한', '3456', 2840000, ?, 1)", stamp);
   await run("INSERT INTO accounts (name, issuer, balance, balance_at) VALUES ('카카오뱅크', '카카오뱅크', 1158000, ?)", stamp);
   await run("INSERT INTO accounts (name, issuer, balance, balance_at, include) VALUES ('비상금 통장', '토스뱅크', 3000000, ?, 0)", stamp);
-  await run("INSERT INTO accounts (name, issuer, balance, balance_at, include, currency, auto_created) VALUES ('신한 엔화통장', '신한', 710342, ?, 0, 'JPY', 1)", stamp);
+  await run("INSERT INTO accounts (name, issuer, balance, balance_at, include, currency, auto_created, owner) VALUES ('신한 엔화통장', '신한', 710342, ?, 0, 'JPY', 1, '딸')", stamp);
+  // 딸: 일본에서 쓰는 체크카드(엔화통장)와 롯데카드
+  await run("INSERT INTO cards (name, issuer, kind, color, owner) VALUES ('신한 SOL트래블', '신한', 'debit', '#0a5ea8', '딸')");
+  await run("INSERT INTO cards (name, issuer, last4, kind, pay_day, cycle_start_day, cycle_start_offset, color, owner) VALUES ('롯데카드 6*2*', '롯데', '6*2*', 'credit', 10, 27, 2, '#c8232c', '딸')");
+  {
+    const sol = (await db.prepare("SELECT id FROM cards WHERE name = '신한 SOL트래블'").first<{ id: number }>())!.id;
+    const lotte = (await db.prepare("SELECT id FROM cards WHERE name = '롯데카드 6*2*'").first<{ id: number }>())!.id;
+    const wallet = (await db.prepare("SELECT id FROM accounts WHERE currency = 'JPY'").first<{ id: number }>())!.id;
+    const jp: Array<[number, string, string, number, number | null]> = [
+      // [며칠 전, 가맹점, 분류, 엔, 카드(0=SOL,1=롯데)]
+      [1, 'DAIKOKU DRUG', '의료·건강', 3534, 0], [1, 'SUKIYA', '식비', 690, 0], [2, 'TJOYKYOTO SELF', '문화·여가', 2300, 1],
+      [4, 'KANSAIDENRYOKU', '주거·통신', 4370, 0], [4, 'AMAZON JP MARKETPLACE', '쇼핑', 1199, 1], [5, 'HURESUKOKITASHIRAKAW', '마트·편의점', 300, 0],
+      [7, 'RAKUTEN MOBILE USAGE', '주거·통신', 3143, 0], [7, 'LIFE KITASHIRAKAWA TEN', '마트·편의점', 2382, 1], [8, 'AMAZON CO JP', '쇼핑', 1518, 1],
+      [33, 'KANSAIDENRYOKU', '주거·통신', 5120, 0], [36, 'RAKUTEN MOBILE USAGE', '주거·통신', 3143, 0], [40, 'LAWSON KYOTO', '마트·편의점', 860, 0],
+      [45, 'SAIZERIYA', '식비', 1450, 0], [62, 'KANSAIDENRYOKU', '주거·통신', 4890, 0], [66, 'RAKUTEN MOBILE USAGE', '주거·통신', 3143, 0],
+    ];
+    const base = Date.parse(`${todayKst()}T12:00:00Z`);
+    for (const [ago, merchant, category, yen, which] of jp) {
+      const date = new Date(base - ago * 86_400_000).toISOString().slice(0, 10);
+      await run(
+        "INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, account_id, fx_currency, fx_amount, memo, origin) VALUES ('expense', ?, ?, '20:10', ?, ?, ?, ?, ?, 'JPY', ?, ?, 'notification')",
+        Math.round(yen * 8.32), date, merchant, category, which ? 'credit' : 'debit', which ? lotte : sol, which ? null : wallet, yen,
+        `JPY ${yen.toLocaleString('en-US')} × 100엔당 832원`,
+      );
+    }
+    await run("INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, origin) VALUES ('expense', 377600, ?, '21:54', '트립닷컴', '여행·숙박', 'credit', ?, 'notification')", new Date(base - 6 * 86_400_000).toISOString().slice(0, 10), lotte);
+  }
   await run("INSERT INTO settings (key, value) VALUES ('fx_JPY', ?)", JSON.stringify({ rate: 8.3223, date: todayKst(), at: Date.now() }));
   const fixed: Array<[string, string, number, number, string, string]> = [
     ['보험료', 'expense', 89000, 10, '금융·보험', '삼성화재'],

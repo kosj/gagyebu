@@ -9,6 +9,7 @@ import { renderList } from './views/list.js';
 import { renderCards } from './views/cards.js';
 import { renderSettings } from './views/settings.js';
 import { renderInbox } from './views/inbox.js';
+import { renderMember } from './views/member.js';
 import { openTxSheet } from './views/tx-sheet.js';
 
 const ROUTES = {
@@ -19,6 +20,7 @@ const ROUTES = {
   config: { view: renderSettings, nav: 'config' },
   settings: { view: renderSettings, nav: 'config' },
   inbox: { view: renderInbox, nav: 'list' },
+  member: { view: renderMember, nav: '' },
 };
 
 const NAV = [

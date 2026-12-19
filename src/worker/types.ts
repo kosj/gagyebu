@@ -56,6 +56,10 @@ export interface Transaction {
   created_at?: string;
   account_id?: number | null;
   balance_after?: number | null;
+  /** 쓰는 사람 (비우면 카드 주인, '-'는 공용) */
+  owner?: string | null;
+  fx_currency?: string | null;
+  fx_amount?: number | null;
 }
 
 export interface Account {
@@ -71,6 +75,7 @@ export interface Account {
   currency: string;
   /** 외화 통장의 원화 환산액 (읽을 때 계산) */
   krw?: number | null;
+  owner?: string | null;
 }
 
 export interface Card {
@@ -85,6 +90,7 @@ export interface Card {
   color: string | null;
   monthly_target: number | null;
   auto_created: number;
+  owner?: string | null;
 }
 
 export interface FixedItem {

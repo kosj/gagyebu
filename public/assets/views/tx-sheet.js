@@ -2,6 +2,7 @@
 
 import { api, confirmSheet, h, kstNowTime, kstToday, num, sheet, toast } from '../lib.js';
 import { state, categoriesOf } from '../store.js';
+import { ownerSelect } from './owner-field.js';
 
 const INSTALLMENTS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 18, 24, 36];
 
@@ -21,7 +22,9 @@ export function openTxSheet(tx, preset = null, { onSaved } = {}) {
     canceled: !!tx?.canceled,
     applyToMerchant: false,
     inbox_id: preset?.inbox_id ?? null,
+    owner: tx?.owner ?? null,
   };
+  const cardOwnerOf = (id) => state.cards.find((c) => c.id === Number(id))?.owner ?? null;
   const originalCategory = f.category;
 
   sheet(editing ? '기록 고치기' : '기록하기', (close) => {
@@ -141,12 +144,14 @@ export function openTxSheet(tx, preset = null, { onSaved } = {}) {
           onchange: (e) => {
             f.card_id = e.target.value ? Number(e.target.value) : '';
             drawInstallment();
+            owner.setCardOwner(cardOwnerOf(f.card_id));
           },
         },
         h('option', { value: '' }, f.type === 'income' ? '계좌' : '현금·계좌이체'),
         state.cards.map((c) => h('option', { value: c.id, selected: Number(f.card_id) === c.id }, `${c.name}${c.kind === 'debit' ? ' (체크)' : ''}`)),
       );
 
+      const owner = ownerSelect(f.owner, cardOwnerOf(f.card_id), (v) => (f.owner = v));
       const instWrap = h('div');
       const drawInstallment = () => {
         const card = state.cards.find((c) => c.id === Number(f.card_id));
@@ -204,6 +209,7 @@ export function openTxSheet(tx, preset = null, { onSaved } = {}) {
           canceled: f.canceled,
           applyToMerchant: f.applyToMerchant,
           inbox_id: f.inbox_id,
+          owner: f.owner || null,
         };
         if (!payload.category) delete payload.category;
         try {
@@ -256,6 +262,7 @@ export function openTxSheet(tx, preset = null, { onSaved } = {}) {
         ),
         h('label', { class: 'field' }, h('span', null, f.type === 'income' ? '받은 곳' : '결제 수단'), cardSelect),
         instWrap,
+        owner.el,
         h('label', { class: 'field' }, h('span', null, '메모'), h('input', { class: 'input', value: f.memo ?? '', maxlength: 200, oninput: (e) => (f.memo = e.target.value) })),
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.excluded, onchange: (e) => (f.excluded = e.target.checked) }), '분석에서 빼기 (내 계좌끼리 옮긴 돈, 카드값 출금 등)'),
         editing ? h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: f.canceled, onchange: (e) => (f.canceled = e.target.checked) }), '승인 취소된 결제') : null,

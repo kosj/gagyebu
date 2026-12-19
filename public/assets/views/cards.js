@@ -1,5 +1,6 @@
 import { accountBalance, accountKrwNote, api, confirmSheet, currentMonth, h, num, readableOn, setTitle, sheet, toast, won } from '../lib.js';
 import { state, loadCards, categoriesOf, emojiOf } from '../store.js';
+import { ownerInput } from './owner-field.js';
 
 const ISSUERS = ['신한', 'KB국민', '삼성', '현대', '롯데', '하나', '우리', 'NH농협', 'BC', 'IBK기업', '씨티', '카카오뱅크', '토스뱅크', '케이뱅크', '기타'];
 const COLORS = ['#2346b5', '#1b3a8a', '#26282c', '#c8232c', '#00796f', '#0a5ea8', '#13834a', '#6b5a45', '#7a3db8', '#f2d500', '#e9e4da', '#4b5563'];
@@ -121,6 +122,7 @@ function openCardSheet(card, onDone) {
         h('label', { class: 'field' }, h('span', null, '알림 속 카드번호'), h('input', { class: 'input', value: f.last4 ?? '', maxlength: 8, placeholder: '1234', oninput: (e) => (f.last4 = e.target.value.trim()) }))),
       creditBox,
       h('label', { class: 'field' }, h('span', null, '전월 실적 목표 (선택)'), h('input', { class: 'input', inputmode: 'numeric', value: f.monthly_target ?? '', placeholder: '예) 300000', oninput: (e) => (f.monthly_target = Number(e.target.value.replace(/[^\d]/g, '')) || null) })),
+      ownerInput(f.owner, (v) => (f.owner = v), '정하면 이 카드 결제를 홈에서 그 사람 지출로 따로 볼 수 있어요. 비우면 가족 공용이에요.'),
       h('div', { class: 'field' }, h('span', null, '색'), colorRow),
       h('div', { class: 'actions' }, card ? h('button', { class: 'btn ghost', type: 'button', onclick: del }, '지우기') : null, h('button', { class: 'btn', type: 'submit' }, '저장')),
     );
@@ -202,7 +204,7 @@ function openAccountSheet(acc, onDone) {
     const save = async (e) => {
       e.preventDefault();
       try {
-        const body = { name: f.name, balance: f.balance || 0, hint: f.hint, include: !!f.include, currency: f.currency };
+        const body = { name: f.name, balance: f.balance || 0, hint: f.hint, include: !!f.include, currency: f.currency, owner: f.owner || null };
         if (acc) await api(`/api/accounts/${acc.id}`, { method: 'PATCH', body });
         else await api('/api/accounts', { method: 'POST', body });
         toast('통장을 저장했어요');
@@ -231,6 +233,7 @@ function openAccountSheet(acc, onDone) {
       h('label', { class: 'field' }, h('span', null, '알림 속 계좌번호 끝자리 (선택)'), h('input', { class: 'input', value: f.hint ?? '', maxlength: 8, placeholder: '예) 3456', oninput: (e) => (f.hint = e.target.value.trim()) }),
         h('span', { class: 'hint' }, '같은 은행 통장이 여러 개면 넣어 주세요. 알림의 110-***-123456 같은 번호 끝자리예요.')),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!f.include, onchange: (e) => (f.include = e.target.checked ? 1 : 0) }), '쓸 수 있는 돈 계산에 넣기 (적금·비상금 통장은 끄세요)'),
+      ownerInput(f.owner, (v) => (f.owner = v), '정하면 그 사람 지출 화면에 이 통장 잔액과 남은 기간이 나와요.'),
       h('div', { class: 'actions' }, acc ? h('button', { class: 'btn ghost', type: 'button', onclick: del }, '지우기') : null, h('button', { class: 'btn', type: 'submit' }, '저장')),
     );
   });
@@ -255,7 +258,7 @@ export async function renderCards(root, ctx) {
       { class: 'item-row', type: 'button', onclick: () => openAccountSheet(a, () => ctx.refresh()), style: { opacity: a.include ? '1' : '0.5' } },
       h('span', { class: 'emoji-dot', 'aria-hidden': 'true' }, '🏦'),
       h('span', null,
-        h('span', { class: 'title', style: { display: 'block' } }, a.name, a.auto_created ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, '자동') : null),
+        h('span', { class: 'title', style: { display: 'block' } }, a.name, a.owner ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, a.owner) : null, a.auto_created ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, '자동') : null),
         h('span', { class: 'sub', style: { display: 'block' } }, [a.balance_at ? `${a.balance_at.slice(5, 10).replace('-', '/')} ${a.balance_at.slice(11)} 기준` : '', a.hint ? `끝자리 ${a.hint}` : '', accountKrwNote(a)].filter(Boolean).join(', '))),
       h('span', { class: 'amount', style: { fontWeight: '700' } }, accountBalance(a)),
     ),
@@ -281,7 +284,7 @@ export async function renderCards(root, ctx) {
       h(
         'span',
         null,
-        h('span', { class: 'title', style: { display: 'block' } }, c.name, c.auto_created ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, '결제일 확인 필요') : null),
+        h('span', { class: 'title', style: { display: 'block' } }, c.name, c.owner ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, c.owner) : null, c.auto_created ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, '결제일 확인 필요') : null),
         h('span', { class: 'sub', style: { display: 'block' } }, c.kind === 'credit' ? cycleText(c) : `체크카드  이번 달 ${won(st?.monthUsage ?? 0)}`),
       ),
       h('span', { class: 'amount', style: { fontWeight: '700' } }, c.kind === 'credit' && st?.next ? won(st.next.amount) : `${c.tx_count}건`),

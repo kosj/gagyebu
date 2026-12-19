@@ -121,6 +121,31 @@ function buildReceipt(s, ctx, { fromTotal = 0, freshIds } = {}) {
 
 // ---------- 통장과 쓸 수 있는 돈 ----------
 
+function membersSection(s, ctx) {
+  if (!s.members?.length) return '';
+  return h(
+    'section',
+    { class: 'section' },
+    h('div', { class: 'section-head' }, h('h2', null, '사람별 지출'), h('span', { class: 'sub' }, '카드에 정한 쓰는 사람 기준')),
+    h(
+      'div',
+      { class: 'panel' },
+      s.members.map((m) =>
+        h(
+          'button',
+          { class: 'item-row', type: 'button', style: { gridTemplateColumns: '1fr auto auto' }, onclick: () => ctx.navigate(`member?name=${encodeURIComponent(m.name)}`) },
+          h('span', null,
+            h('span', { class: 'title', style: { display: 'block' } }, m.name),
+            h('span', { class: 'sub', style: { display: 'block' } },
+              [`${m.count}건`, ...m.fx.map((f) => `${f.currency} ${Number(f.amount).toLocaleString('ko-KR', { maximumFractionDigits: 2 })} 포함`)].join(', '))),
+          h('span', { class: 'amount', style: { fontWeight: '700' } }, won(m.total)),
+          h('span', { class: 'muted', 'aria-hidden': 'true', style: { display: 'flex', width: '18px', height: '18px' } }, icon('right')),
+        ),
+      ),
+    ),
+  );
+}
+
 function moneySection(s) {
   const head = h('div', { class: 'section-head' }, h('h2', null, '통장'), h('a', { class: 'more', href: '#cards' }, '통장 관리'));
   if (!s.accounts.length) {
@@ -406,7 +431,8 @@ export async function renderHome(root, ctx) {
     const r = buildReceipt(s, ctx, { fromTotal, freshIds });
     totalEl = r.totalEl;
     slip.replaceChildren(r.receipt);
-    below.replaceChildren(moneySection(s), cardsSection(s, ctx), increasesSection(s, animateSections), fixedSection(s, ctx, animateSections));
+    state.memberNames = s.memberNames ?? [];
+    below.replaceChildren(membersSection(s, ctx), moneySection(s), cardsSection(s, ctx), increasesSection(s, animateSections), fixedSection(s, ctx, animateSections));
     topbar.lastChild.replaceWith(inboxButton(s.inboxPending, ctx.navigate));
   }
 

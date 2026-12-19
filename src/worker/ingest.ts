@@ -387,10 +387,10 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
   const category = p.likelyExcluded ? '카드대금' : p.category ?? classify(p.merchant, type, rules);
   const res = await db
     .prepare(
-      `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, issuer, installment, memo, origin)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'notification')`,
+      `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, issuer, installment, memo, fx_currency, fx_amount, origin)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'notification')`,
     )
-    .bind(type, p.amount, p.date, p.time, p.merchant, category, p.method, cardId, p.issuer, p.installment, memo)
+    .bind(type, p.amount, p.date, p.time, p.merchant, category, p.method, cardId, p.issuer, p.installment, memo, p.foreign?.currency ?? null, p.foreign?.amount ?? null)
     .run();
   const txId = Number(res.meta.last_row_id);
   const inboxId = await addInbox(db, input, hash, 'parsed', txId, null);

@@ -36,6 +36,9 @@ test('SOL트래블 결제는 체크카드·엔화통장으로 들어가고 쓸 �
   assert.equal(t.card_kind, 'debit');
   assert.equal(t.category, '의료·건강');
   assert.equal(t.amount, Math.round(3534 * 8.3223));
+  assert.equal(t.fx_currency, 'JPY');
+  assert.equal(t.fx_amount, 3534);
+  assert.ok(t.account_id);
   const acc = await db.prepare('SELECT * FROM accounts').first<any>();
   assert.equal(acc.currency, 'JPY');
   assert.equal(acc.balance, 710342);
