@@ -35,6 +35,12 @@ export interface Parsed {
   accountHint?: string | null;
   /** 해외 결제: 외화 금액. 원화 금액이 알림에 없으면 amount 는 0 이고 환율로 바꿔 넣습니다. */
   foreign?: { currency: string; amount: number } | null;
+  /** 잔액이 외화일 때 그 통화 (예: 신한 SOL트래블 'JPY') */
+  balanceCurrency?: string | null;
+  /** 분류를 파서가 정할 때 (연금·투자 배당 등) */
+  category?: string | null;
+  /** 기록에 붙일 메모 */
+  memo?: string | null;
 }
 
 export interface ParseFailure {
@@ -70,6 +76,7 @@ const ISSUERS: Array<[RegExp, string]> = [
   [/카카오페이/, '카카오페이'],
   [/네이버페이|N\s*pay|Npay/i, '네이버페이'],
   [/페이코|PAYCO/i, '페이코'],
+  [/삼성페이|Samsung\s*Pay/i, '삼성페이'],
 ];
 
 // 안드로이드 앱 패키지 이름에서 발급사 힌트를 얻습니다.
@@ -88,10 +95,37 @@ const APP_HINTS: Array<[RegExp, string]> = [
   [/kakaopay/i, '카카오페이'],
   [/viva\.republica|toss/i, '토스'],
   [/kbank/i, '케이뱅크'],
+  [/samsung\.android\.spay|samsungpay/i, '삼성페이'],
+  [/nhnent\.payapp|payco/i, '페이코'],
   [/naverpay|naverfin|naver|com\.nhn\.android/i, '네이버페이'],
 ];
 
-const PAY_ISSUERS = new Set(['카카오페이', '네이버페이', '토스페이', '페이코']);
+const PAY_ISSUERS = new Set(['카카오페이', '네이버페이', '토스페이', '페이코', '삼성페이']);
+
+// 금융 앱으로 보는 패키지 (이 앱들의 알림은 보낸 사람을 따지지 않습니다)
+const FINANCE_APP_RE =
+  /(card|bank|kbstar|shinhan|\.sol\b|kebhana|nonghyup|nhallone|ibk|kakaopay|viva\.republica|toss|naverpay|naverfin|spay|samsungpay|payco|nhnent\.payapp|miraeasset|kiwoom|truefriend|samsungpop|nhqv|kbsec|shinhaninvest|securities|insurance|wallet)/i;
+
+/** 금융사가 보낸 것으로 보이는 이름 (문자·카톡의 보낸 사람, 알림 제목) */
+const FIN_SENDER_RE =
+  /(카드|은행|뱅크|페이|pay|증권|투자|금고|신협|농협|수협|우체국|저축|캐피탈|보험|생명|화재|손해|국세|홈택스|환급|토스|bank|card)/i;
+
+export function isFinanceApp(app: string | null | undefined): boolean {
+  if (!app) return false;
+  return FINANCE_APP_RE.test(app) || APP_HINTS.some(([re]) => re.test(app));
+}
+
+/**
+ * 문자·카톡·기타 앱 알림이 금융사에서 온 것인지.
+ * 카톡 개인 대화의 "3만원 보냈어" 같은 말이 지출로 잡히지 않게, 보낸 사람(제목)이 금융사일 때만 받습니다.
+ */
+export function looksFromFinance(title: string | null | undefined, text: string): boolean {
+  const t = (title ?? '').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').trim();
+  if (t && (FIN_SENDER_RE.test(t) || detectIssuer(t))) return true;
+  // 저장 안 된 번호(1588-xxxx 등)로 온 기업 문자
+  if ((!t || /^[\d\s+()-]+$/.test(t)) && /Web\s*발신/.test(text)) return true;
+  return false;
+}
 const BANK_ONLY = new Set(['카카오뱅크', '토스뱅크', '케이뱅크', 'SC제일', '우체국', '새마을금고', '신협', '수협']);
 
 const IGNORE_RE =
@@ -100,8 +134,11 @@ const CANCEL_RE = /(승인\s*취소|취소\s*승인|결제\s*취소|매출\s*취
 const INCOME_RE = /(입금|받았|받은\s*돈|송금\s*받|급여|환급|캐시백\s*지급|이자\s*지급)/;
 const EXPENSE_RE = /(승인|결제|사용|출금|이체|송금|인출|자동납부|지불|구매)/;
 const CARD_RE = /(카드|승인|일시불|할부|체크|\d{1,2}\s*개월)/;
-const SKIP_AMOUNT_BEFORE = /(누적|잔액|잔고|한도|포인트|적립|가능|합계|총)(금액|액)?\s*[:：]?\s*$/;
-const FX_CODES = 'USD|JPY|EUR|CNY|CNH|GBP|HKD|TWD|THB|VND|SGD|AUD|CAD|PHP|CHF|NZD|MYR|IDR|MXN|AED';
+const SKIP_AMOUNT_BEFORE = /(누적|잔액|잔고|한도|포인트|적립|가능|합계|총|주당배정금|주당)(금액|액)?\s*[:：]?\s*$/;
+// 안내·홍보 문구 (금액이 없을 때 '확인 필요'로 남기지 않고 무시)
+const INFO_RE = /(안내|추천합니다|추천해요|신청하세요|이용해\s*보세요|포트폴리오|도착했습니다)/;
+const INVEST_INCOME_RE = /(배당금\s*입금|분배금\s*입금|권리\s*입금|배당금\s*지급|분배금\s*지급)/;
+const FX_CODES = 'KRW|USD|JPY|EUR|CNY|CNH|GBP|HKD|TWD|THB|VND|SGD|AUD|CAD|PHP|CHF|NZD|MYR|IDR|MXN|AED';
 const FX_RE = new RegExp(`(?<![A-Z])(${FX_CODES})\\s*([\\d,]+(?:\\.\\d{1,2})?)(?![\\d])`);
 const FX_SUFFIX: [RegExp, string][] = [
   [/(?<![\d,.])([\d,]+(?:\.\d{1,2})?)\s*(달러|불)(?![가-힣])/, 'USD'],
@@ -142,7 +179,7 @@ function normalize(s: string): string {
   return s
     .replace(/\[?Web\s*발신\]?/gi, ' ')
     .replace(/\[?국외\s*발신\]?/g, ' ')
-    .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, '')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/ /g, ' ')
     .replace(/\s+/g, ' ')
@@ -160,6 +197,12 @@ interface AmountHit {
 }
 
 function findWonAmount(s: string): AmountHit | null {
+  // '배정금액(세전) : 7,275원'처럼 이름표가 붙은 금액을 먼저 봅니다.
+  const labelled = /(?<!누적)(배정금액|입금액|지급액|결제금액|승인금액|이용금액|출금액)\s*(?:\(세[전후]\))?\s*[:：]?\s*([\d][\d,]{0,14})\s*원/.exec(s);
+  if (labelled) {
+    const idx = labelled.index + labelled[0].indexOf(labelled[2]);
+    return { amount: toInt(labelled[2]), index: idx, end: labelled.index + labelled[0].length };
+  }
   const withWon = /([\d][\d,]{0,14})\s*원/g;
   let m: RegExpExecArray | null;
   while ((m = withWon.exec(s))) {
@@ -168,6 +211,9 @@ function findWonAmount(s: string): AmountHit | null {
     const amount = toInt(m[1]);
     if (amount > 0) return { amount, index: m.index, end: m.index + m[0].length };
   }
+  // 삼성페이: '₩13,000 결제 완료'
+  const won = /₩\s*([\d][\d,]{0,14})/.exec(s);
+  if (won && toInt(won[1]) > 0) return { amount: toInt(won[1]), index: won.index, end: won.index + won[0].length };
   return null;
 }
 
@@ -280,7 +326,11 @@ const NOISE_WORDS =
 
 function cleanMerchant(x: string, issuer: string | null): string {
   let s = x;
+  s = s.replace(/(잔액|잔고)\s*[A-Z]{3}\s*[\d,]+(\.\d{1,2})?/g, ' ');
   s = s.replace(/(누적|잔액|잔고|사용가능|가능한도|잔여한도|한도)(금액|액)?\s*[:：]?\s*-?[\d,]+\s*원?/g, ' ');
+  s = s.replace(/₩\s*[\d,]*/g, ' ');
+  s = s.replace(/\([A-Z]{2}\)/g, ' ');
+  s = s.replace(/SOL\s*트래블/gi, ' ');
   s = s.replace(new RegExp(`(?<![A-Z])(${FX_CODES})\\s*[\\d,]+(\\.\\d{1,2})?`, 'g'), ' ');
   s = s.replace(/[\d,]+(\.\d{1,2})?\s*(달러|불|엔|유로|위안)(?![가-힣])/g, ' ');
   // "고*종 트립투로카(6*2*)": 이름 + 카드 상품명 + 카드번호
@@ -323,9 +373,15 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
   if (!hasTxWord) return { kind: 'ignore', reason: '결제·입금 관련 단어가 없어요' };
 
   // 해외 결제: 외화 금액이 있으면 원화 금액('원'이 붙은 것)만 믿고, 없으면 환율로 바꾸도록 0으로 둡니다.
-  const fx = findForeign(s);
+  let fx = findForeign(s);
+  let memo: string | null = null;
   let amountHit: AmountHit | null;
-  if (fx) {
+  if (fx && fx.currency === 'KRW') {
+    // 해외 가맹점에서 원화로 결제 (DCC): 금액은 그대로, 수수료가 더 붙을 수 있다고 적어 둡니다.
+    amountHit = { amount: Math.round(fx.amount), index: fx.index, end: fx.index };
+    memo = '해외 원화결제 (수수료가 더 붙을 수 있어요)';
+    fx = null;
+  } else if (fx) {
     amountHit = findWonAmount(s) ?? { amount: 0, index: fx.index, end: fx.index };
   } else amountHit = findAmount(s);
   if (!amountHit) {
@@ -348,6 +404,7 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
         needsAmount: true,
       };
     }
+    if (INFO_RE.test(s)) return { kind: 'ignore', reason: '결제·입출금 알림이 아니에요 (안내)' };
     return { kind: 'ignore', reason: '금액을 찾지 못했어요' };
   }
   if (amountHit.amount > 1_000_000_000) return { kind: 'ignore', reason: '금액이 너무 커요' };
@@ -380,6 +437,10 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
   } else if (/(입금|출금|이체|송금|인출|자동이체|자동납부)/.test(k)) method = 'account';
   else method = isCardish ? 'credit' : null;
 
+  // 신한 SOL트래블처럼 외화 잔액에서 바로 빠지는 결제는 체크카드입니다.
+  const fxWallet = /(?:잔액|잔고)\s*([A-Z]{3})\s*([\d,]+(?:\.\d{1,2})?)/.exec(s);
+  if (fxWallet && fxWallet[1] !== 'KRW' && kind === 'expense') method = 'debit';
+
   // 가맹점: 날짜·시간 뒤의 남은 글자를 먼저 보고, 없으면 앞부분을 봅니다.
   let merchant = '';
   if (dt) merchant = cleanMerchant(s.slice(dt.end), issuer);
@@ -388,11 +449,22 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
     merchant = cleanMerchant(before, issuer);
   }
   if (!merchant && body && title) merchant = cleanMerchant(body, issuer);
+  // 삼성페이: 제목 '₩13,000 결제 완료', 본문은 가맹점 이름
+  if (/^₩?\s*[\d,]+\s*원?\s*(결제|승인)\s*완료$/.test(title) && body) merchant = cleanMerchant(body, issuer) || merchant;
   // "명륜진사갈비신림점에서 62,800원 결제되었습니다" (네이버페이 등)
   const at = /^(.{2,40}?)에서\s*[\d,]+\s*원\s*(결제|사용|구매)/.exec(body);
   if (at) merchant = cleanMerchant(at[1], issuer) || merchant;
 
   const cardHint = method === 'credit' || method === 'debit' ? findCardHint(s) : null;
+
+  // 증권사 배당·분배금: 연금·ISA 계좌 안에서 다시 투자되는 돈이라 생활비 수입과 나눕니다.
+  let category: string | null = null;
+  if (kind === 'income' && INVEST_INCOME_RE.test(s)) {
+    const inst = /\[?([가-힣A-Za-z]{2,10}(?:증권|투자증권))\]?/.exec(s)?.[1] ?? '';
+    const acct = /개인형\s*IRP|IRP/.test(s) ? 'IRP' : /\bDC\b|DC\s*계좌|확정기여/.test(s) ? 'DC' : /ISA/.test(s) ? 'ISA' : /연금저축/.test(s) ? '연금저축' : '';
+    merchant = `${inst} ${acct} ${/분배금/.test(s) ? '분배금' : '배당'}`.replace(/\s+/g, ' ').trim();
+    category = '투자·연금';
+  }
 
   // 통장에서 카드값이 빠져나간 알림: 카드 승인 알림과 이중으로 잡히지 않게 분석에서 빼도록 표시합니다.
   let likelyExcluded = false;
@@ -407,7 +479,12 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
   }
 
   // 통장 잔액: 은행 입출금·체크카드 알림에만 (신용카드의 '누적'은 잔액이 아님)
-  const balance = method === 'account' || method === 'debit' ? findBalance(s) : null;
+  let balance = method === 'account' || method === 'debit' ? findBalance(s) : null;
+  let balanceCurrency: string | null = null;
+  if (fxWallet && fxWallet[1] !== 'KRW') {
+    balance = Number(fxWallet[2].replace(/,/g, ''));
+    balanceCurrency = fxWallet[1];
+  }
 
   return {
     kind,
@@ -423,6 +500,9 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
     balance,
     accountHint: balance !== null ? findAccountHint(s) : null,
     foreign: fx ? { currency: fx.currency, amount: fx.amount } : null,
+    balanceCurrency,
+    category,
+    memo,
   };
 }
 

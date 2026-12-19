@@ -21,7 +21,7 @@ import {
 import { CATEGORIES, classify, isValidCategory } from './categories.ts';
 import { computeSummary, resolvePayday } from './analytics.ts';
 import { computeTax } from './tax.ts';
-import { ingestOne, issuerColor, loadRules, readPayload } from './ingest.ts';
+import { fxRate, ingestOne, issuerColor, loadRules, readPayload } from './ingest.ts';
 import { parseNotification } from './parser.ts';
 import { ensureSchema } from './schema.ts';
 import { describeOrganize, organizeFixed } from './fixed-auto.ts';
@@ -162,7 +162,7 @@ route('POST', '/api/auth/password', async ({ env, req, session }) => {
 const DISPLAY_ORDER = [
   '식비', '카페·간식', '배달', '마트·편의점', '쇼핑', '교통', '자동차', '주거·통신', '구독', '의료·건강', '문화·여가',
   '여행·숙박', '교육', '생활', '반려동물', '경조·선물', '금융·보험', '기타', '이체', '카드대금',
-  '급여', '용돈·기타수입', '이자·환급', '내 계좌 이체',
+  '급여', '용돈·기타수입', '이자·환급', '투자·연금', '내 계좌 이체',
 ];
 
 route('GET', '/api/meta', async () =>
@@ -211,7 +211,7 @@ route('GET', '/api/summary', async ({ env, url }) => {
       budget: budget ? Number(budget) : null,
       inboxPending: pending?.n ?? 0,
       dismissed: dismissed.results.map((d) => d.keyword),
-      accounts: accounts.results,
+      accounts: await withKrw(db, accounts.results),
       payday: payday ? Number(payday) : null,
     }),
   );
@@ -540,16 +540,47 @@ route('POST', '/api/fixed/dismiss', async ({ env, req }) => {
 
 // ---------- 통장 ----------
 
+/** 외화 통장에 원화 환산액(krw)을 붙입니다. */
+async function withKrw(db: D1Database, accounts: Account[]): Promise<Account[]> {
+  const out: Account[] = [];
+  for (const a of accounts) {
+    const currency = a.currency || 'KRW';
+    if (currency === 'KRW') {
+      out.push({ ...a, currency, krw: a.balance });
+      continue;
+    }
+    const fx = await fxRate(db, currency).catch(() => null);
+    out.push({ ...a, currency, krw: fx ? Math.round(a.balance * fx.rate) : null });
+  }
+  return out;
+}
+
 async function readAccount(c: Ctx, existing?: Account) {
   const b = await body(c.req);
   const name = b.name !== undefined ? str(b.name, 40) : existing?.name;
   if (!name) throw new HttpError(400, '통장 이름을 적어 주세요.');
   const balanceChanged = b.balance !== undefined && (!existing || Number(b.balance) !== existing.balance);
+  let currency = existing?.currency || 'KRW';
+  if (b.currency !== undefined) {
+    const cur = String(b.currency).toUpperCase();
+    if (!/^[A-Z]{3}$/.test(cur)) throw new HttpError(400, '통화는 KRW, JPY 같은 세 글자 코드로 적어 주세요.');
+    currency = cur;
+  }
+  let balance = existing?.balance ?? 0;
+  if (b.balance !== undefined) {
+    if (currency === 'KRW') balance = int(b.balance, '잔고', -10_000_000_000, 100_000_000_000);
+    else {
+      const n = Math.round(Number(b.balance) * 100) / 100;
+      if (!Number.isFinite(n) || Math.abs(n) > 100_000_000_000) throw new HttpError(400, '잔고를 숫자로 적어 주세요.');
+      balance = n;
+    }
+  }
   return {
     name,
+    currency,
     issuer: b.issuer !== undefined ? str(b.issuer, 20) || null : existing?.issuer ?? null,
     hint: b.hint !== undefined ? str(b.hint, 8) || null : existing?.hint ?? null,
-    balance: b.balance !== undefined ? int(b.balance, '잔고', -10_000_000_000, 100_000_000_000) : existing?.balance ?? 0,
+    balance,
     balance_at: balanceChanged ? `${todayKst()} ${timeKst()}` : existing?.balance_at ?? `${todayKst()} ${timeKst()}`,
     include: b.include !== undefined ? flag(b.include) : existing?.include ?? 1,
   };
@@ -557,13 +588,13 @@ async function readAccount(c: Ctx, existing?: Account) {
 
 route('GET', '/api/accounts', async ({ env }) => {
   const { results } = await env.DB.prepare('SELECT * FROM accounts ORDER BY id').all<Account>();
-  return json({ items: results });
+  return json({ items: await withKrw(env.DB, results) });
 });
 
 route('POST', '/api/accounts', async (c) => {
   const f = await readAccount(c);
-  const res = await c.env.DB.prepare('INSERT INTO accounts (name, issuer, hint, balance, balance_at, include) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(f.name, f.issuer, f.hint, f.balance, f.balance_at, f.include)
+  const res = await c.env.DB.prepare('INSERT INTO accounts (name, issuer, hint, balance, balance_at, include, currency) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(f.name, f.issuer, f.hint, f.balance, f.balance_at, f.include, f.currency)
     .run();
   return json({ id: Number(res.meta.last_row_id) }, 201);
 });
@@ -572,8 +603,8 @@ route('PATCH', '/api/accounts/:id', async (c) => {
   const existing = await c.env.DB.prepare('SELECT * FROM accounts WHERE id = ?').bind(Number(c.params.id)).first<Account>();
   if (!existing) throw new HttpError(404, '통장을 찾지 못했어요.');
   const f = await readAccount(c, existing);
-  await c.env.DB.prepare('UPDATE accounts SET name = ?, issuer = ?, hint = ?, balance = ?, balance_at = ?, include = ?, auto_created = 0 WHERE id = ?')
-    .bind(f.name, f.issuer, f.hint, f.balance, f.balance_at, f.include, existing.id)
+  await c.env.DB.prepare('UPDATE accounts SET name = ?, issuer = ?, hint = ?, balance = ?, balance_at = ?, include = ?, currency = ?, auto_created = 0 WHERE id = ?')
+    .bind(f.name, f.issuer, f.hint, f.balance, f.balance_at, f.include, f.currency, existing.id)
     .run();
   return json({ ok: true });
 });

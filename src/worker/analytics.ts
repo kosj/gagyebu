@@ -416,12 +416,16 @@ export function computeSummary(input: SummaryInput) {
       dailyAvg: Math.round(spent / Math.max(1, elapsed)),
     };
   }
-  const accounts = (input.accounts ?? []).map((a) => ({
-    id: a.id, name: a.name, issuer: a.issuer, hint: a.hint, balance: a.balance, balanceAt: a.balance_at, include: !!a.include,
-  }));
+  const accounts = (input.accounts ?? []).map((a) => {
+    const currency = a.currency || 'KRW';
+    return {
+      id: a.id, name: a.name, issuer: a.issuer, hint: a.hint, balance: a.balance, balanceAt: a.balance_at, include: !!a.include,
+      currency, krw: currency === 'KRW' ? a.balance : a.krw ?? null,
+    };
+  });
   let money = null;
   if (accounts.length) {
-    const balanceTotal = accounts.filter((a) => a.include).reduce((x, a) => x + a.balance, 0);
+    const balanceTotal = accounts.filter((a) => a.include).reduce((x, a) => x + (a.krw ?? 0), 0);
     const cardDue: Array<{ name: string; payDate: string; amount: number }> = [];
     for (const c of cardItems) {
       for (const b of [c.next, c.following]) {

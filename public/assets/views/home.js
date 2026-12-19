@@ -1,7 +1,6 @@
 import {
   animate, api, countUp, currentMonth, dateLabel, h, icon, kstNowTime, kstToday, monthLabel, num, onVisible, readableOn,
-  reducedMotion, sheet, shiftMonth, shortDate, signedWon, toast, weekday, won, setTitle,
-} from '../lib.js';
+  reducedMotion, sheet, shiftMonth, shortDate, signedWon, toast, weekday, won, setTitle, accountBalance, accountKrwNote } from '../lib.js';
 import { state, emojiOf } from '../store.js';
 
 export function monthSwitcher(onChange) {
@@ -147,8 +146,8 @@ function moneySection(s) {
         h(
           'div',
           { class: 'item-row', style: { gridTemplateColumns: '1fr auto', opacity: a.include ? '1' : '0.5' } },
-          h('div', null, h('div', { class: 'title' }, a.name), h('div', { class: 'sub' }, a.balanceAt ? `${a.balanceAt.slice(5, 10).replace('-', '/')} ${a.balanceAt.slice(11)} 기준` : '')),
-          h('div', { class: 'amount', style: { fontWeight: '700' } }, won(a.balance)),
+          h('div', null, h('div', { class: 'title' }, a.name), h('div', { class: 'sub' }, [a.balanceAt ? `${a.balanceAt.slice(5, 10).replace('-', '/')} ${a.balanceAt.slice(11)} 기준` : '', accountKrwNote(a)].filter(Boolean).join(', '))),
+          h('div', { class: 'amount', style: { fontWeight: '700' } }, accountBalance(a)),
         ),
       ),
       line('잔고 합계', won(m.balanceTotal), { bold: true }),

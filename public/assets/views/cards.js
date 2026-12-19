@@ -1,4 +1,4 @@
-import { api, confirmSheet, currentMonth, h, num, readableOn, setTitle, sheet, toast, won } from '../lib.js';
+import { accountBalance, accountKrwNote, api, confirmSheet, currentMonth, h, num, readableOn, setTitle, sheet, toast, won } from '../lib.js';
 import { state, loadCards, categoriesOf, emojiOf } from '../store.js';
 
 const ISSUERS = ['신한', 'KB국민', '삼성', '현대', '롯데', '하나', '우리', 'NH농협', 'BC', 'IBK기업', '씨티', '카카오뱅크', '토스뱅크', '케이뱅크', '기타'];
@@ -187,7 +187,7 @@ function openFixedSheet(item, onDone) {
 let organizedThisSession = false;
 
 function openAccountSheet(acc, onDone) {
-  const f = acc ? { ...acc } : { name: '', balance: '', hint: '', include: 1 };
+  const f = acc ? { ...acc, currency: acc.currency || 'KRW' } : { name: '', balance: '', hint: '', include: 1, currency: 'KRW' };
   sheet(acc ? '통장 고치기' : '통장 추가', (close) => {
     const bal = h('input', {
       class: 'amount-input', inputmode: 'numeric', 'aria-label': '잔고 (원)', placeholder: '0',
@@ -202,7 +202,7 @@ function openAccountSheet(acc, onDone) {
     const save = async (e) => {
       e.preventDefault();
       try {
-        const body = { name: f.name, balance: f.balance || 0, hint: f.hint, include: !!f.include };
+        const body = { name: f.name, balance: f.balance || 0, hint: f.hint, include: !!f.include, currency: f.currency };
         if (acc) await api(`/api/accounts/${acc.id}`, { method: 'PATCH', body });
         else await api('/api/accounts', { method: 'POST', body });
         toast('통장을 저장했어요');
@@ -223,7 +223,11 @@ function openAccountSheet(acc, onDone) {
       'form',
       { onsubmit: save },
       h('label', { class: 'field' }, h('span', null, '이름'), h('input', { class: 'input', value: f.name, required: true, maxlength: 40, placeholder: '예) 신한은행 월급통장', oninput: (e) => (f.name = e.target.value) })),
-      h('label', { class: 'field' }, h('span', null, '지금 잔고 (원)'), bal, h('span', { class: 'hint' }, '은행 알림이 오면 함께 온 잔액으로 자동으로 바뀌어요.')),
+      h('label', { class: 'field' }, h('span', null, '통화'),
+        h('select', { class: 'input', onchange: (e) => (f.currency = e.target.value) },
+          [['KRW', '원화'], ['JPY', '엔화 (JPY)'], ['USD', '달러 (USD)'], ['EUR', '유로 (EUR)'], ['CNY', '위안화 (CNY)']].map(([v, t]) =>
+            h('option', { value: v, selected: f.currency === v }, t)))),
+      h('label', { class: 'field' }, h('span', null, '지금 잔고'), bal, h('span', { class: 'hint' }, '은행 알림이 오면 함께 온 잔액으로 자동으로 바뀌어요.')),
       h('label', { class: 'field' }, h('span', null, '알림 속 계좌번호 끝자리 (선택)'), h('input', { class: 'input', value: f.hint ?? '', maxlength: 8, placeholder: '예) 3456', oninput: (e) => (f.hint = e.target.value.trim()) }),
         h('span', { class: 'hint' }, '같은 은행 통장이 여러 개면 넣어 주세요. 알림의 110-***-123456 같은 번호 끝자리예요.')),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!f.include, onchange: (e) => (f.include = e.target.checked ? 1 : 0) }), '쓸 수 있는 돈 계산에 넣기 (적금·비상금 통장은 끄세요)'),
@@ -252,8 +256,8 @@ export async function renderCards(root, ctx) {
       h('span', { class: 'emoji-dot', 'aria-hidden': 'true' }, '🏦'),
       h('span', null,
         h('span', { class: 'title', style: { display: 'block' } }, a.name, a.auto_created ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, '자동') : null),
-        h('span', { class: 'sub', style: { display: 'block' } }, a.balance_at ? `${a.balance_at.slice(5, 10).replace('-', '/')} ${a.balance_at.slice(11)} 기준${a.hint ? `  끝자리 ${a.hint}` : ''}` : '')),
-      h('span', { class: 'amount', style: { fontWeight: '700' } }, won(a.balance)),
+        h('span', { class: 'sub', style: { display: 'block' } }, [a.balance_at ? `${a.balance_at.slice(5, 10).replace('-', '/')} ${a.balance_at.slice(11)} 기준` : '', a.hint ? `끝자리 ${a.hint}` : '', accountKrwNote(a)].filter(Boolean).join(', '))),
+      h('span', { class: 'amount', style: { fontWeight: '700' } }, accountBalance(a)),
     ),
   );
   root.append(

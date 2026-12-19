@@ -290,3 +290,15 @@ export async function copyText(text) {
 export function setTitle(text) {
   document.title = text ? `${text} · 가계부` : '가계부';
 }
+
+/** 통장 잔고 표시: 원화는 '1,234원', 외화는 'JPY 710,342' */
+export function accountBalance(a) {
+  if (!a.currency || a.currency === 'KRW') return won(a.balance);
+  return `${a.currency} ${Number(a.balance).toLocaleString('ko-KR', { maximumFractionDigits: 2 })}`;
+}
+
+/** 외화 통장의 원화 환산 설명 ('약 5,912,000원'), 원화 통장은 빈 문자열 */
+export function accountKrwNote(a) {
+  if (!a.currency || a.currency === 'KRW') return '';
+  return a.krw !== null && a.krw !== undefined ? `약 ${num(Math.round(a.krw / 1000) * 1000)}원` : '환율 확인 중';
+}

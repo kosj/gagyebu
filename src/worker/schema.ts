@@ -123,6 +123,12 @@ ALTER TABLE transactions ADD COLUMN account_id INTEGER;
 ALTER TABLE transactions ADD COLUMN balance_after INTEGER;
 `,
   },
+  {
+    name: '0004_account_currency.sql',
+    sql: `
+ALTER TABLE accounts ADD COLUMN currency TEXT NOT NULL DEFAULT 'KRW';
+`,
+  },
 ];
 
 const MIGRATIONS_TABLE =

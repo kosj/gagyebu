@@ -67,6 +67,10 @@ export interface Account {
   balance_at: string | null;
   include: number;
   auto_created: number;
+  /** 'KRW' 또는 외화 통화 코드 */
+  currency: string;
+  /** 외화 통장의 원화 환산액 (읽을 때 계산) */
+  krw?: number | null;
 }
 
 export interface Card {

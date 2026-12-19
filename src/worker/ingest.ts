@@ -1,7 +1,7 @@
 // 휴대폰 알림 수신: 어떤 포워더 앱이 보내든 최대한 받아들이도록 느슨하게 읽습니다.
 
 import type { Account, Card, D1Database, Transaction } from './types.ts';
-import { parseNotification, type NotificationInput, type Parsed } from './parser.ts';
+import { isFinanceApp, looksFromFinance, parseNotification, type NotificationInput, type Parsed } from './parser.ts';
 import { classify, type UserRule } from './categories.ts';
 import { addDays, todayKst } from './time.ts';
 import { DEFAULT_PAY_DAY, suggestCycle } from './billing.ts';
@@ -158,14 +158,18 @@ export function sameMerchant(a: string, b: string): boolean {
   return false;
 }
 
-function accountName(issuer: string): string {
+const CURRENCY_NAME: Record<string, string> = { JPY: '엔화', USD: '달러', EUR: '유로', CNY: '위안화', GBP: '파운드', HKD: '홍콩달러', TWD: '대만달러', THB: '바트', VND: '동', SGD: '싱가포르달러', AUD: '호주달러', CAD: '캐나다달러' };
+
+function accountName(issuer: string, currency = 'KRW'): string {
+  if (currency !== 'KRW') return `${issuer} ${CURRENCY_NAME[currency] ?? currency}통장`;
   return /(은행|뱅크|금고|신협|수협|우체국)$/.test(issuer) ? issuer : `${issuer}은행`;
 }
 
 /** 알림의 잔액으로 통장 잔고를 갱신합니다 (더 최근 알림일 때만). 갱신한 계좌 id를 돌려줍니다. */
 export async function updateAccountBalance(db: D1Database, p: Parsed): Promise<number | null> {
   if (p.balance === null || p.balance === undefined || !p.issuer) return null;
-  const { results } = await db.prepare('SELECT * FROM accounts WHERE issuer = ?').bind(p.issuer).all<Account>();
+  const currency = p.balanceCurrency || 'KRW';
+  const { results } = await db.prepare('SELECT * FROM accounts WHERE issuer = ? AND currency = ?').bind(p.issuer, currency).all<Account>();
   let acc =
     (p.accountHint ? results.find((a) => a.hint && a.hint === p.accountHint) : undefined) ??
     results.find((a) => !a.hint) ??
@@ -173,8 +177,9 @@ export async function updateAccountBalance(db: D1Database, p: Parsed): Promise<n
   const stamp = `${p.date} ${p.time ?? '00:00'}`;
   if (!acc) {
     const res = await db
-      .prepare('INSERT INTO accounts (name, issuer, hint, balance, balance_at, auto_created) VALUES (?, ?, ?, ?, ?, 1)')
-      .bind(accountName(p.issuer), p.issuer, p.accountHint ?? null, p.balance, stamp)
+      .prepare('INSERT INTO accounts (name, issuer, hint, balance, balance_at, currency, include, auto_created) VALUES (?, ?, ?, ?, ?, ?, ?, 1)')
+      // 외화 통장은 '쓸 수 있는 돈' 계산에서 기본으로 뺍니다.
+      .bind(accountName(p.issuer, currency), p.issuer, p.accountHint ?? null, p.balance, stamp, currency, currency === 'KRW' ? 1 : 0)
       .run();
     return Number(res.meta.last_row_id);
   }
@@ -290,6 +295,13 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
     return { status: 'ignored', inboxId: id, reason: '금융 앱 알림이 아니에요' };
   }
 
+  // 금융 앱이 아닌 곳(문자·카톡·기타)에서 온 알림은 보낸 사람이 금융사일 때만 받습니다.
+  if (input.app && !isFinanceApp(input.app) && !looksFromFinance(input.title ?? input.sender, input.text)) {
+    const note = '금융사에서 온 알림이 아니에요';
+    const id = await addInbox(db, input, hash, 'ignored', null, note);
+    return { status: 'ignored', inboxId: id, reason: note };
+  }
+
   const p = parseNotification(input, when);
   if (p.kind !== 'ignore' && p.needsAmount) {
     // 같은 결제가 카드 승인 알림으로 이미 들어왔으면 그걸로 충분합니다.
@@ -309,7 +321,7 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
     const id = await addInbox(db, input, hash, 'unparsed', null, `${NO_AMOUNT_NOTE} (${p.merchant || '가맹점 모름'})`);
     return { status: 'unparsed', inboxId: id, reason: NO_AMOUNT_NOTE };
   }
-  let memo: string | null = null;
+  let memo: string | null = p.kind !== 'ignore' ? p.memo ?? null : null;
   if (p.kind !== 'ignore' && p.foreign) {
     if (p.amount === 0) {
       const fx = await fxRate(db, p.foreign.currency, nowMs);
@@ -372,7 +384,7 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
 
   const cardId = await findOrCreateCard(db, p);
   const rules = await loadRules(db);
-  const category = p.likelyExcluded ? '카드대금' : classify(p.merchant, type, rules);
+  const category = p.likelyExcluded ? '카드대금' : p.category ?? classify(p.merchant, type, rules);
   const res = await db
     .prepare(
       `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, issuer, installment, memo, origin)

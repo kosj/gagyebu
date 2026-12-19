@@ -26,6 +26,8 @@ export async function seedDemo(db: D1Database) {
   await run("INSERT INTO accounts (name, issuer, hint, balance, balance_at, auto_created) VALUES ('신한은행', '신한', '3456', 2840000, ?, 1)", stamp);
   await run("INSERT INTO accounts (name, issuer, balance, balance_at) VALUES ('카카오뱅크', '카카오뱅크', 1158000, ?)", stamp);
   await run("INSERT INTO accounts (name, issuer, balance, balance_at, include) VALUES ('비상금 통장', '토스뱅크', 3000000, ?, 0)", stamp);
+  await run("INSERT INTO accounts (name, issuer, balance, balance_at, include, currency, auto_created) VALUES ('신한 엔화통장', '신한', 710342, ?, 0, 'JPY', 1)", stamp);
+  await run("INSERT INTO settings (key, value) VALUES ('fx_JPY', ?)", JSON.stringify({ rate: 8.3223, date: todayKst(), at: Date.now() }));
   const fixed: Array<[string, string, number, number, string, string]> = [
     ['보험료', 'expense', 89000, 10, '금융·보험', '삼성화재'],
     ['휴대폰 요금', 'expense', 69000, 21, '주거·통신', 'SKT'],
