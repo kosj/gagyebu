@@ -91,6 +91,8 @@ export interface Card {
   monthly_target: number | null;
   auto_created: number;
   owner?: string | null;
+  /** 1이면 회사 복지카드처럼 가계부 지출에서 뺍니다 */
+  exclude?: number;
 }
 
 export interface FixedItem {

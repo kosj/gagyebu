@@ -149,6 +149,12 @@ CREATE TABLE IF NOT EXISTS owner_rules (
 );
 `,
   },
+  {
+    name: '0007_card_exclude.sql',
+    sql: `
+ALTER TABLE cards ADD COLUMN exclude INTEGER NOT NULL DEFAULT 0;
+`,
+  },
 ];
 
 const MIGRATIONS_TABLE =

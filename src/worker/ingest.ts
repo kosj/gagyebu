@@ -170,6 +170,12 @@ function accountName(issuer: string, currency = 'KRW'): string {
  * - 간편결제로 먼저 기록됐으면 카드 정보를 붙여 카드값 계산에 들어가게 하고
  * - 카드 문자에 가맹점이 없었으면 간편결제 알림의 가맹점으로 채웁니다.
  */
+async function cardExcluded(db: D1Database, cardId: number | null): Promise<boolean> {
+  if (!cardId) return false;
+  const c = await db.prepare('SELECT exclude FROM cards WHERE id = ?').bind(cardId).first<{ exclude: number }>();
+  return !!c?.exclude;
+}
+
 async function mergeInto(db: D1Database, txId: number, p: Parsed): Promise<void> {
   const t = await db.prepare('SELECT * FROM transactions WHERE id = ?').bind(txId).first<Transaction>();
   if (!t) return;
@@ -181,6 +187,8 @@ async function mergeInto(db: D1Database, txId: number, p: Parsed): Promise<void>
     if (cardId) {
       sets.push('card_id = ?', 'method = ?', 'issuer = ?');
       vals.push(cardId, p.method, p.issuer);
+      // 회사 복지카드처럼 지출에서 빼는 카드로 낸 결제였으면 빼 둡니다.
+      if (await cardExcluded(db, cardId)) sets.push('excluded = 1');
       if (!memo && t.issuer && t.issuer !== p.issuer) memo = `${t.issuer}로 결제`;
     }
   }
@@ -445,12 +453,12 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
     AND (? IS NULL OR time IS NULL OR abs((CAST(substr(time, 1, 2) AS INTEGER) * 60 + CAST(substr(time, 4, 2) AS INTEGER)) - ?) <= 3)`;
   const res = await db
     .prepare(
-      `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, issuer, installment, memo, fx_currency, fx_amount, owner, origin)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'notification' WHERE NOT EXISTS (${NEAR})`,
+      `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, issuer, installment, memo, fx_currency, fx_amount, owner, excluded, origin)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'notification' WHERE NOT EXISTS (${NEAR})`,
     )
     .bind(
       type, p.amount, p.date, p.time, p.merchant, category, p.method, cardId, p.issuer, p.installment, memo,
-      p.foreign?.currency ?? null, p.foreign?.amount ?? null, await ownerForMerchant(db, p.merchant),
+      p.foreign?.currency ?? null, p.foreign?.amount ?? null, await ownerForMerchant(db, p.merchant), (await cardExcluded(db, cardId)) ? 1 : 0,
       p.amount, p.date, type, pm, pm,
     )
     .run();

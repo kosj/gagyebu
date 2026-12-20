@@ -459,9 +459,9 @@ route('GET', '/api/cards', async ({ env }) => {
 route('POST', '/api/cards', async (c) => {
   const f = await readCard(c);
   const res = await c.env.DB.prepare(
-    'INSERT INTO cards (name, kind, issuer, last4, pay_day, cycle_start_day, cycle_start_offset, color, monthly_target, owner) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO cards (name, kind, issuer, last4, pay_day, cycle_start_day, cycle_start_offset, color, monthly_target, owner, exclude) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   )
-    .bind(f.name, f.kind, f.issuer, f.last4, f.pay_day, f.cycle_start_day, f.cycle_start_offset, f.color, f.monthly_target, f.owner)
+    .bind(f.name, f.kind, f.issuer, f.last4, f.pay_day, f.cycle_start_day, f.cycle_start_offset, f.color, f.monthly_target, f.owner, f.exclude)
     .run();
   return json({ id: Number(res.meta.last_row_id) }, 201);
 });
@@ -471,10 +471,14 @@ route('PATCH', '/api/cards/:id', async (c) => {
   if (!existing) throw new HttpError(404, '카드를 찾지 못했어요.');
   const f = await readCard(c, existing);
   await c.env.DB.prepare(
-    'UPDATE cards SET name = ?, kind = ?, issuer = ?, last4 = ?, pay_day = ?, cycle_start_day = ?, cycle_start_offset = ?, color = ?, monthly_target = ?, owner = ?, auto_created = 0 WHERE id = ?',
+    'UPDATE cards SET name = ?, kind = ?, issuer = ?, last4 = ?, pay_day = ?, cycle_start_day = ?, cycle_start_offset = ?, color = ?, monthly_target = ?, owner = ?, exclude = ?, auto_created = 0 WHERE id = ?',
   )
-    .bind(f.name, f.kind, f.issuer, f.last4, f.pay_day, f.cycle_start_day, f.cycle_start_offset, f.color, f.monthly_target, f.owner, existing.id)
+    .bind(f.name, f.kind, f.issuer, f.last4, f.pay_day, f.cycle_start_day, f.cycle_start_offset, f.color, f.monthly_target, f.owner, f.exclude, existing.id)
     .run();
+  // 지출에서 빼기를 켜면 이 카드의 지난 결제도 모두 뺍니다. (끄면 앞으로 들어오는 결제부터 다시 들어갑니다)
+  if (f.exclude && !existing.exclude) {
+    await c.env.DB.prepare("UPDATE transactions SET excluded = 1, updated_at = datetime('now') WHERE card_id = ?").bind(existing.id).run();
+  }
   return json({ ok: true });
 });
 
@@ -608,6 +612,7 @@ async function readAccount(c: Ctx, existing?: Account) {
     balance_at: balanceChanged ? `${todayKst()} ${timeKst()}` : existing?.balance_at ?? `${todayKst()} ${timeKst()}`,
     include: b.include !== undefined ? flag(b.include) : existing?.include ?? 1,
     owner: b.owner !== undefined ? str(b.owner, 20) || null : existing?.owner ?? null,
+    exclude: b.exclude !== undefined ? flag(b.exclude) : existing?.exclude ?? 0,
   };
 }
 

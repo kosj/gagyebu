@@ -168,3 +168,14 @@ test('같은 결제 알림이 동시에 들어와도 한 번만 기록', async (
   assert.equal(t.merchant, '씨유 관악하늘점');
   assert.ok(t.card_id);
 });
+
+test('회사 복지카드(지출에서 빼는 카드)는 문자로 와도, 네이버페이와 합쳐져도 지출에서 빠진다', async () => {
+  for (const order of [[WOORI], [NPAY, WOORI], [WOORI, NPAY]]) {
+    const db = makeDb();
+    await db.prepare("INSERT INTO cards (name, issuer, kind, pay_day, cycle_start_day, cycle_start_offset, exclude) VALUES ('우리카드', '우리', 'credit', 10, 27, 2, 1)").run();
+    for (const n of order) await ingestOne(db, n, AT);
+    const rows = (await db.prepare('SELECT excluded, card_id FROM transactions').all<any>()).results;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].excluded, 1, JSON.stringify(order.map((o) => o.app)));
+  }
+});

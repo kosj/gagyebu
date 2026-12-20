@@ -327,7 +327,8 @@ export function computeSummary(input: SummaryInput) {
   const candidates = detectRecurring(valid, fixed, month, input.dismissed ?? []);
 
   // 카드
-  const cardItems: CardStatus[] = cards.map((c) => cardStatus(txs, c, today));
+  // 지출에서 빼는 카드(회사 복지카드 등)는 카드값 목록에도 넣지 않습니다.
+  const cardItems: CardStatus[] = cards.filter((c) => !c.exclude).map((c) => cardStatus(txs, c, today));
   const credit = cardItems.filter((c) => c.next);
   const nextTotal = credit.reduce((a, c) => a + (c.next?.dday !== undefined && c.next.dday <= 31 ? c.next.amount : 0), 0);
 

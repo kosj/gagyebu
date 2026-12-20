@@ -123,6 +123,8 @@ function openCardSheet(card, onDone) {
       creditBox,
       h('label', { class: 'field' }, h('span', null, '전월 실적 목표 (선택)'), h('input', { class: 'input', inputmode: 'numeric', value: f.monthly_target ?? '', placeholder: '예) 300000', oninput: (e) => (f.monthly_target = Number(e.target.value.replace(/[^\d]/g, '')) || null) })),
       ownerInput(f.owner, (v) => (f.owner = v), '정하면 이 카드 결제를 홈에서 그 사람 지출로 따로 볼 수 있어요. 비우면 가족 공용이에요.'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !!f.exclude, onchange: (e) => (f.exclude = e.target.checked ? 1 : 0) }), '가계부 지출에서 빼기 (회사 복지카드·법인카드)'),
+      h('p', { class: 'small muted', style: { margin: '-4px 0 12px' } }, '켜면 이 카드 결제는 기록만 남고 지출 합계·카드값에서 빠져요. 지난 결제도 함께 빠져요.'),
       h('div', { class: 'field' }, h('span', null, '색'), colorRow),
       h('div', { class: 'actions' }, card ? h('button', { class: 'btn ghost', type: 'button', onclick: del }, '지우기') : null, h('button', { class: 'btn', type: 'submit' }, '저장')),
     );
@@ -284,7 +286,7 @@ export async function renderCards(root, ctx) {
       h(
         'span',
         null,
-        h('span', { class: 'title', style: { display: 'block' } }, c.name, c.owner ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, c.owner) : null, c.auto_created ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, '결제일 확인 필요') : null),
+        h('span', { class: 'title', style: { display: 'block' } }, c.name, c.exclude ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, '지출 제외') : null, c.owner ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, c.owner) : null, c.auto_created ? h('span', { class: 'tag', style: { marginLeft: '6px' } }, '결제일 확인 필요') : null),
         h('span', { class: 'sub', style: { display: 'block' } }, c.kind === 'credit' ? cycleText(c) : `체크카드  이번 달 ${won(st?.monthUsage ?? 0)}`),
       ),
       h('span', { class: 'amount', style: { fontWeight: '700' } }, c.kind === 'credit' && st?.next ? won(st.next.amount) : `${c.tx_count}건`),
