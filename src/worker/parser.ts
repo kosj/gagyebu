@@ -110,6 +110,15 @@ const FINANCE_APP_RE =
 const FIN_SENDER_RE =
   /(카드|은행|뱅크|페이|pay|증권|투자|금고|신협|농협|수협|우체국|저축|캐피탈|보험|생명|화재|손해|국세|홈택스|환급|토스|bank|card)/i;
 
+/** 가맹점 정보가 없는 카드 결제의 이름 */
+export function genericCardMerchant(issuer: string): string {
+  return `${issuer}카드 결제`;
+}
+
+export function isGenericMerchant(m: string | null | undefined): boolean {
+  return !m || /^\S+카드 결제$/.test(m);
+}
+
 export function isFinanceApp(app: string | null | undefined): boolean {
   if (!app) return false;
   return FINANCE_APP_RE.test(app) || APP_HINTS.some(([re]) => re.test(app));
@@ -257,20 +266,22 @@ function findDateTime(s: string): DateHit | null {
       return { month, day, time: `${pad2(hh)}:${pad2(mm)}`, index: m.index, end: m.index + m[0].length };
     }
   }
-  const dateOnly = /(?<![\d,])(\d{1,2})\s*[/월]\s*(\d{1,2})일?(?![\d,])/;
+  const dateOnly = /(?<![\d,])(\d{1,2})\s*[/월]\s*(\d{1,2})일?(?!\d|,\d)/;
   m = dateOnly.exec(s);
   if (m) {
     const month = Number(m[1]);
     const day = Number(m[2]);
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
       const after = s.slice(m.index + m[0].length);
-      const t = /^\s*(\d{1,2}):(\d{2})/.exec(after);
+      // '12/18 20:53', '12/ 19, 17시 53분'
+      const t = /^\s*,?\s*(\d{1,2})\s*(?::|시\s*)(\d{1,2})\s*분?/.exec(after);
+      const ok = t && Number(t[1]) < 24 && Number(t[2]) < 60;
       return {
         month,
         day,
-        time: t ? `${pad2(Number(t[1]))}:${t[2]}` : null,
+        time: ok ? `${pad2(Number(t[1]))}:${pad2(Number(t[2]))}` : null,
         index: m.index,
-        end: m.index + m[0].length + (t ? t[0].length : 0),
+        end: m.index + m[0].length + (ok ? t[0].length : 0),
       };
     }
   }
@@ -327,7 +338,10 @@ const NOISE_WORDS =
 function cleanMerchant(x: string, issuer: string | null): string {
   let s = x;
   s = s.replace(/(잔액|잔고)\s*[A-Z]{3}\s*[\d,]+(\.\d{1,2})?/g, ' ');
-  s = s.replace(/(누적|잔액|잔고|사용가능|가능한도|잔여한도|한도)(금액|액)?\s*[:：]?\s*-?[\d,]+\s*원?/g, ' ');
+  s = s.replace(/(누적|잔액|잔고|사용가능|가능한도|잔여한도|총한도|한도)(금액|액)?\s*[:：]?\s*-?[\d,]+\s*원?/g, ' ');
+  // 우리카드: '고성종님 승인내역,31900원, 12/ 19, 17시 53분' (이름·시각만 있고 가맹점이 없음)
+  s = s.replace(/\d{1,2}\s*시\s*\d{1,2}\s*분/g, ' ');
+  s = s.replace(/[가-힣]{2,4}\s*님/g, ' ');
   s = s.replace(/₩\s*[\d,]*/g, ' ');
   s = s.replace(/\([A-Z]{2}\)/g, ' ');
   s = s.replace(/SOL\s*트래블/gi, ' ');
@@ -456,6 +470,8 @@ export function parseNotification(input: NotificationInput, receivedMs: number =
   if (at) merchant = cleanMerchant(at[1], issuer) || merchant;
 
   const cardHint = method === 'credit' || method === 'debit' ? findCardHint(s) : null;
+  // 카드사 문자에 가맹점이 없으면 '우리카드 결제'처럼 둡니다 (간편결제 알림이 오면 그 가맹점으로 채웁니다).
+  if (!merchant && (method === 'credit' || method === 'debit') && issuer && !PAY_ISSUERS.has(issuer)) merchant = genericCardMerchant(issuer);
 
   // 증권사 배당·분배금: 연금·ISA 계좌 안에서 다시 투자되는 돈이라 생활비 수입과 나눕니다.
   let category: string | null = null;

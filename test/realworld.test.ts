@@ -120,3 +120,51 @@ test('일본 가맹점 자동 분류', () => {
   ];
   for (const [m, c] of cases) assert.equal(classify(m, 'expense'), c, m);
 });
+
+const WOORI = { app: 'com.samsung.android.messaging', title: '\u2068우리카드\u2069', text: '[Web발신]\n고성종님 승인내역,31900원, 12/ 19, 17시 53분,총한도: 3000000원,잔여한도: 56050원' };
+const NPAY = { app: 'com.naverfin.payapp', title: '\u200e네이버페이', text: '\u200e씨유(CU)관악하늘점에서 31,900원 결제되었습니다. (결제 수단: 카드 간편결제)' };
+const AT = Date.parse('2026-12-19T08:53:54Z');
+
+test('우리카드 문자: 가맹점이 없으면 "우리카드 결제", 날짜·시각은 문자에서', () => {
+  const p = ok(parseNotification({ ...WOORI, text: WOORI.text.replace('12/ 19, 17시 53분', '12/ 20, 08시 19분').replace('31900원', '300원') }, AT));
+  assert.equal(p.merchant, '우리카드 결제');
+  assert.equal(p.amount, 300);
+  assert.equal(p.date, '2026-12-20');
+  assert.equal(p.time, '08:19');
+});
+
+for (const [label, order] of [['네이버페이 먼저', [NPAY, WOORI]], ['카드 문자 먼저', [WOORI, NPAY]]] as const) {
+  test(`네이버페이 + 우리카드 같은 결제는 하나로 (${label})`, async () => {
+    const db = makeDb();
+    for (const n of order) await ingestOne(db, n, AT);
+    const rows = (await db.prepare('SELECT t.*, c.issuer AS card_issuer FROM transactions t LEFT JOIN cards c ON c.id = t.card_id').all<any>()).results;
+    assert.equal(rows.length, 1);
+    const t = rows[0];
+    assert.equal(t.merchant, '씨유 관악하늘점');
+    assert.equal(t.category, '마트·편의점');
+    assert.equal(t.card_issuer, '우리');
+    assert.equal(t.method, 'credit');
+    assert.equal(t.memo, '네이버페이로 결제');
+  });
+}
+
+test('같은 결제 알림이 동시에 들어와도 한 번만 기록', async () => {
+  // 실제로는 두 요청이 거의 동시에 앞선 중복 확인을 통과합니다. 그 상황을 만들려고 확인 쿼리가 늘 '없음'을 돌려주게 합니다.
+  const raw = makeDb();
+  const db = {
+    ...raw,
+    prepare(sql: string) {
+      if (sql.startsWith('SELECT id, time FROM transactions WHERE amount')) {
+        return { bind: () => ({ all: async () => ({ results: [], success: true, meta: {} }) }) } as any;
+      }
+      return raw.prepare(sql);
+    },
+    batch: (raw as any).batch?.bind(raw),
+  } as any;
+  const r = [await ingestOne(db, NPAY, AT), await ingestOne(db, WOORI, AT)];
+  const n = (await db.prepare('SELECT COUNT(*) AS n FROM transactions').first<any>()).n;
+  assert.equal(n, 1, JSON.stringify(r.map((x) => x.status)));
+  const t = await db.prepare('SELECT * FROM transactions').first<any>();
+  assert.equal(t.merchant, '씨유 관악하늘점');
+  assert.ok(t.card_id);
+});

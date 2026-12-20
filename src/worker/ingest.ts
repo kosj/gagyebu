@@ -1,7 +1,7 @@
 // 휴대폰 알림 수신: 어떤 포워더 앱이 보내든 최대한 받아들이도록 느슨하게 읽습니다.
 
 import type { Account, Card, D1Database, Transaction } from './types.ts';
-import { isFinanceApp, looksFromFinance, parseNotification, type NotificationInput, type Parsed } from './parser.ts';
+import { isFinanceApp, isGenericMerchant, looksFromFinance, parseNotification, type NotificationInput, type Parsed } from './parser.ts';
 import { classify, type UserRule } from './categories.ts';
 import { addDays, todayKst } from './time.ts';
 import { DEFAULT_PAY_DAY, suggestCycle } from './billing.ts';
@@ -163,6 +163,49 @@ const CURRENCY_NAME: Record<string, string> = { JPY: '엔화', USD: '달러', EU
 function accountName(issuer: string, currency = 'KRW'): string {
   if (currency !== 'KRW') return `${issuer} ${CURRENCY_NAME[currency] ?? currency}통장`;
   return /(은행|뱅크|금고|신협|수협|우체국)$/.test(issuer) ? issuer : `${issuer}은행`;
+}
+
+/**
+ * 같은 결제가 두 번 들어왔을 때(네이버페이 + 카드 문자 등) 먼저 기록된 쪽에 빠진 정보를 채웁니다.
+ * - 간편결제로 먼저 기록됐으면 카드 정보를 붙여 카드값 계산에 들어가게 하고
+ * - 카드 문자에 가맹점이 없었으면 간편결제 알림의 가맹점으로 채웁니다.
+ */
+async function mergeInto(db: D1Database, txId: number, p: Parsed): Promise<void> {
+  const t = await db.prepare('SELECT * FROM transactions WHERE id = ?').bind(txId).first<Transaction>();
+  if (!t) return;
+  const sets: string[] = [];
+  const vals: unknown[] = [];
+  let memo = t.memo;
+  if (!t.card_id && (p.method === 'credit' || p.method === 'debit')) {
+    const cardId = await findOrCreateCard(db, p);
+    if (cardId) {
+      sets.push('card_id = ?', 'method = ?', 'issuer = ?');
+      vals.push(cardId, p.method, p.issuer);
+      if (!memo && t.issuer && t.issuer !== p.issuer) memo = `${t.issuer}로 결제`;
+    }
+  }
+  if (isGenericMerchant(t.merchant) && p.merchant && !isGenericMerchant(p.merchant)) {
+    sets.push('merchant = ?');
+    vals.push(p.merchant);
+    if (t.category === '기타') {
+      sets.push('category = ?');
+      vals.push(p.category ?? classify(p.merchant, t.type, await loadRules(db)));
+    }
+    if (!t.owner) {
+      const owner = await ownerForMerchant(db, p.merchant);
+      if (owner) {
+        sets.push('owner = ?');
+        vals.push(owner);
+      }
+    }
+    if (!memo && p.method === 'pay' && p.issuer) memo = `${p.issuer}로 결제`;
+  }
+  if (memo !== t.memo) {
+    sets.push('memo = ?');
+    vals.push(memo);
+  }
+  if (!sets.length) return;
+  await db.prepare(`UPDATE transactions SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).bind(...vals, txId).run();
 }
 
 /** 알림의 잔액으로 통장 잔고를 갱신합니다 (더 최근 알림일 때만). 갱신한 계좌 id를 돌려줍니다. */
@@ -380,27 +423,41 @@ export async function ingestOne(db: D1Database, input: NotificationInput, nowMs:
     const tm = minutes(t.time);
     return pm === null || tm === null || Math.abs(pm - tm) <= 3;
   });
-  if (dup) {
+  const onDuplicate = async (dupId: number) => {
+    await mergeInto(db, dupId, p);
     const accId = await updateAccountBalance(db, p);
     if (accId) {
       await db.prepare('UPDATE transactions SET account_id = COALESCE(account_id, ?), balance_after = COALESCE(balance_after, ?) WHERE id = ?')
-        .bind(accId, p.balance ?? null, dup.id)
+        .bind(accId, p.balance ?? null, dupId)
         .run();
     }
-    const id = await addInbox(db, input, hash, 'duplicate', dup.id, '같은 결제가 이미 기록돼 있어요');
-    return { status: 'duplicate', inboxId: id, reason: '같은 결제가 이미 기록돼 있어요' };
-  }
+    const id = await addInbox(db, input, hash, 'duplicate', dupId, '같은 결제가 이미 기록돼 있어요');
+    return { status: 'duplicate' as const, inboxId: id, reason: '같은 결제가 이미 기록돼 있어요' };
+  };
+  if (dup) return onDuplicate(dup.id);
 
   const cardId = await findOrCreateCard(db, p);
   const rules = await loadRules(db);
   const category = p.likelyExcluded ? '카드대금' : p.category ?? classify(p.merchant, type, rules);
+  // 같은 결제 알림이 거의 동시에 두 개 들어오면 위의 확인을 둘 다 통과할 수 있어서,
+  // '3분 안에 같은 금액이 없을 때만' 넣도록 한 문장으로 씁니다.
+  const NEAR = `SELECT id FROM transactions WHERE amount = ? AND date = ? AND type = ? AND origin = 'notification' AND canceled = 0
+    AND (? IS NULL OR time IS NULL OR abs((CAST(substr(time, 1, 2) AS INTEGER) * 60 + CAST(substr(time, 4, 2) AS INTEGER)) - ?) <= 3)`;
   const res = await db
     .prepare(
       `INSERT INTO transactions (type, amount, date, time, merchant, category, method, card_id, issuer, installment, memo, fx_currency, fx_amount, owner, origin)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'notification')`,
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'notification' WHERE NOT EXISTS (${NEAR})`,
     )
-    .bind(type, p.amount, p.date, p.time, p.merchant, category, p.method, cardId, p.issuer, p.installment, memo, p.foreign?.currency ?? null, p.foreign?.amount ?? null, await ownerForMerchant(db, p.merchant))
+    .bind(
+      type, p.amount, p.date, p.time, p.merchant, category, p.method, cardId, p.issuer, p.installment, memo,
+      p.foreign?.currency ?? null, p.foreign?.amount ?? null, await ownerForMerchant(db, p.merchant),
+      p.amount, p.date, type, pm, pm,
+    )
     .run();
+  if (!res.meta.changes) {
+    const hit = await db.prepare(NEAR).bind(p.amount, p.date, type, pm, pm).first<{ id: number }>();
+    if (hit) return onDuplicate(hit.id);
+  }
   const txId = Number(res.meta.last_row_id);
   const inboxId = await addInbox(db, input, hash, 'parsed', txId, null);
   const accountId = await updateAccountBalance(db, p);
